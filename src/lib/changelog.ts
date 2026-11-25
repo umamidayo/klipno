@@ -1,0 +1,45 @@
+/** Patch notes shown on Home after an update. Newest first; add an entry with every version bump. */
+export interface Release {
+  version: string;
+  date: string;
+  /** One-line summary shown as the card's headline. */
+  headline: string;
+  notes: { title: string; text: string }[];
+}
+
+export const CHANGELOG: Release[] = [
+  {
+    version: "0.7.0",
+    date: "2026-11-24",
+    headline: "A video editor, beat-synced montages, a new Home and themes",
+    notes: [
+      { title: "Video editor", text: "New Edit tab: put clips on a timeline, trim and split them, pick transitions, add music and a title card, then export." },
+      { title: "Auto montage", text: "Let Klipno edit for you: the best moment of each clip, cut on the beat of the music, ready to tweak on the timeline." },
+      { title: "Your music", text: "Add your own songs (MP3, OGG, WAV, FLAC, M4A) to edits; Auto montage cuts on their beat." },
+      { title: "Home", text: "Today's clips at a glance, your favorites, your stats, and what's new after each update." },
+      { title: "Favorites", text: "Star clips from the Library or the viewer. Starred clips are never removed by automatic cleanup." },
+      { title: "Stats", text: "Clips per day, top games, when you clip, footage time and your day streak." },
+      { title: "14 themes + your own", text: "Settings → Appearance: presets for every taste, any accent color, and custom themes you can edit color by color." },
+      { title: "New installer", text: "A Klipno-styled setup with install location and shortcut options. FFmpeg is included, so there's nothing else to install." },
+      { title: "Welcome setup", text: "New users pick a theme, hotkey, clip length and clip folder in about 30 seconds." },
+      { title: "Clip sounds", text: "Five distinct built-in sounds, and add your own MP3/OGG/WAV/FLAC: trim any part of it on its waveform." },
+      { title: "Add games from what's running", text: "Settings → Games → Add game lists running apps, so you don't have to hunt for the .exe. Rename games from the list." },
+      { title: "Library", text: "Search by game, right-click menu, card sizes, sticky day headings and cleaner titles. Clips open instantly." },
+      { title: "Editor", text: "Compress to fit any size (10–100 MB), and you can see when there are unsaved changes." },
+      { title: "Fewer false recordings", text: "Launchers, installers, browsers and tray apps no longer start recording." },
+      { title: "Any clip length", text: "Type any length from 5 seconds to 10 minutes, next to the presets." },
+    ],
+  },
+];
+
+/** a > b for dotted versions ("0.10.0" > "0.9.2"); an empty b means "nothing seen yet". */
+export function newer(a: string, b: string): boolean {
+  if (!b) return true;
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d > 0;
+  }
+  return false;
+}

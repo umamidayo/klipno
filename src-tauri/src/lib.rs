@@ -1,0 +1,1411 @@
+#[macro_use]
+mod log;
+mod audio;
+mod clips;
+mod editor;
+mod ffmpeg;
+mod games;
+mod micfx;
+mod montage;
+mod mictest;
+mod recorder;
+mod ring;
+mod settings;
+mod sounds;
+mod winutil;
+
+use games::GameList;
+use recorder::{Recorder, Source};
+use serde::Serialize;
+use settings::Settings;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// What the replay buffer is (or should be) recording.
+#[derive(Clone, Debug, PartialEq)]
+struct Target {
+    /// Game name, or "Desktop".
+    label: String,
+    /// `ddagrab` output index.
+    monitor: u32,
+    /// Game process; recording stops when it exits.
+    pid: Option<u32>,
+    exe: Option<String>,
+    /// HMONITOR, used to place the overlay on the right screen.
+    hmonitor: Option<isize>,
+    /// The game's window (None = record the whole monitor).
+    window: Option<isize>,
+    /// What the recorder captures, derived from the fields above.
+    source: Source,
+    /// Log tab-outs so they can be covered in clips (monitor/region capture of a game).
+    track_focus: bool,
+}
+
+struct AppState {
+    settings: Mutex<Settings>,
+    settings_path: PathBuf,
+    cache_dir: PathBuf,
+    tools: Mutex<Option<ffmpeg::Tools>>,
+    tools_error: Mutex<Option<String>>,
+    recorder: Mutex<Recorder>,
+    games: Mutex<GameList>,
+    favorites: Mutex<clips::Favorites>,
+    target: Mutex<Option<Target>>,
+    /// Serialises director ticks (timer thread vs. commands).
+    director: Mutex<Option<Instant>>,
+    /// Capture settings changed; the director should restart FFmpeg.
+    restart: AtomicBool,
+    /// Last hotkey press (debounce: one press = one clip).
+    last_press: Mutex<Option<Instant>>,
+    hotkey_error: Mutex<Option<String>>,
+    overlay_gen: AtomicU64,
+    mic_test: Mutex<Option<mictest::MicTest>>,
+    /// Game processes whose window couldn't be captured (exclusive fullscreen): use the monitor.
+    window_fallback: Mutex<std::collections::HashSet<u32>>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    running: bool,
+    mode: String,
+    target: Option<String>,
+    buffered: f64,
+    replay_seconds: u32,
+    backend: String,
+    error: Option<String>,
+    ffmpeg_version: Option<String>,
+    backends: Vec<String>,
+    hotkey: String,
+    hotkey_error: Option<String>,
+}
+
+fn state(app: &AppHandle) -> State<'_, AppState> {
+    app.state::<AppState>()
+}
+
+fn tools(app: &AppHandle) -> CmdResult<ffmpeg::Tools> {
+    let st = state(app);
+    if let Some(t) = st.tools.lock().unwrap().clone() {
+        return Ok(t);
+    }
+    let override_path = st.settings.lock().unwrap().ffmpeg_path.clone();
+    match ffmpeg::locate(&override_path) {
+        Ok(t) => {
+            *st.tools.lock().unwrap() = Some(t.clone());
+            *st.tools_error.lock().unwrap() = None;
+            Ok(t)
+        }
+        Err(e) => {
+            *st.tools_error.lock().unwrap() = Some(e.to_string());
+            Err(e.to_string())
+        }
+    }
+}
+
+fn status(app: &AppHandle) -> Status {
+    let st = state(app);
+    let settings = st.settings.lock().unwrap().clone();
+    let tools = st.tools.lock().unwrap().clone();
+    let target = st.target.lock().unwrap().clone();
+    let mut rec = st.recorder.lock().unwrap();
+    let running = rec.is_running();
+    Status {
+        running,
+        mode: settings.capture_mode.clone(),
+        target: target.map(|t| t.label),
+        buffered: rec.buffered_secs(&settings),
+        replay_seconds: settings.replay_seconds,
+        backend: if running { rec.backend.clone() } else { String::new() },
+        error: rec.last_error.clone().or_else(|| st.tools_error.lock().unwrap().clone()),
+        ffmpeg_version: tools.as_ref().map(|t| t.version.clone()),
+        backends: tools.map(|t| t.backends).unwrap_or_default(),
+        hotkey: settings.hotkey,
+        hotkey_error: st.hotkey_error.lock().unwrap().clone(),
+    }
+}
+
+fn emit_status(app: &AppHandle) {
+    let _ = app.emit("status", status(app));
+}
+
+// ---------------------------------------------------------------- overlay
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct OverlayMsg {
+    /// "recording" | "saved" | "error"
+    kind: String,
+    title: String,
+    body: String,
+}
+
+/// Shows the on-screen notification for a few seconds on `monitor` (default: the foreground one).
+fn overlay(app: &AppHandle, kind: &str, title: String, body: String, monitor: Option<isize>) {
+    let st = state(app);
+    if !st.settings.lock().unwrap().show_overlay {
+        return;
+    }
+    let Some(w) = app.get_webview_window("overlay") else { return };
+    let Ok(hwnd) = w.hwnd() else { return };
+    let hwnd = hwnd.0 as isize;
+    let _ = app.emit_to("overlay", "overlay", OverlayMsg { kind: kind.into(), title, body });
+    winutil::show_overlay(hwnd, monitor);
+    if !winutil::excluded_from_capture(hwnd) {
+        klog!("[overlay] notification is visible to screen capture");
+    }
+    let generation = st.overlay_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(4200));
+        if state(&app).overlay_gen.load(Ordering::SeqCst) == generation {
+            winutil::hide_window(hwnd);
+        }
+    });
+}
+
+fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
+    let w = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("index.html".into()))
+        .title("Klipno notification")
+        .inner_size(380.0, 96.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .build()?;
+    // Order matters: capture exclusion fails on layered windows, and click-through makes the
+    // window layered. Exclude first, then make it click-through.
+    if let Ok(h) = w.hwnd() {
+        if !winutil::prepare_overlay(h.0 as isize) {
+            klog!("[overlay] couldn't exclude the notification from screen capture");
+        }
+    }
+    let _ = w.set_ignore_cursor_events(true);
+    Ok(())
+}
+
+fn hotkey_label(app: &AppHandle) -> String {
+    state(app).settings.lock().unwrap().hotkey.replace("Key", "").replace("Digit", "")
+}
+
+// ---------------------------------------------------------------- capture director
+
+/// Decides what should be recorded right now and makes the recorder match.
+/// Runs every second and right after relevant user actions.
+fn director_tick(app: &AppHandle) {
+    let st = state(app);
+    let mut last_attempt = st.director.lock().unwrap();
+    let settings = st.settings.lock().unwrap().clone();
+    let current = st.target.lock().unwrap().clone();
+
+    let desired: Option<Target> = match settings.capture_mode.as_str() {
+        "desktop" => Some(Target {
+            label: "Desktop".into(),
+            monitor: settings.monitor,
+            pid: None,
+            exe: None,
+            hmonitor: None,
+            window: None,
+            source: Source::Monitor(settings.monitor),
+            track_focus: false,
+        }),
+        "games" => {
+            let mut games = st.games.lock().unwrap();
+            let mut fallback = st.window_fallback.lock().unwrap();
+            // Window capture that produced nothing -> record that game's monitor instead.
+            if let Some(pid) = current.as_ref().and_then(|t| t.pid) {
+                if st.recorder.lock().unwrap().window_stalled() && fallback.insert(pid) {
+                    klog!("[capture] window capture produced no frames; using the monitor for pid {pid}");
+                }
+            }
+            let want_window = |pid: u32| settings.game_capture == "window" && !fallback.contains(&pid);
+            // Keep recording the current game for as long as its process lives (alt-tab is fine).
+            let mut d = current.clone().filter(|t| {
+                t.pid.is_some_and(winutil::process_alive) && t.exe.as_deref().and_then(|e| games.get(e)).is_none_or(|g| g.enabled)
+            });
+            // Follow the game's window if it was recreated; honour setting changes.
+            if let Some(t) = d.as_mut() {
+                let pid = t.pid.unwrap_or(0);
+                t.window = if want_window(pid) {
+                    match t.window {
+                        Some(h) if winutil::window_alive(h) => Some(h),
+                        _ => winutil::main_window(pid),
+                    }
+                } else {
+                    None
+                };
+            }
+            if let Some(fg) = winutil::foreground() {
+                let same = d.as_ref().and_then(|t| t.pid) == Some(fg.pid);
+                if !same {
+                    if let Some(name) = games.classify(&fg) {
+                        d = Some(Target {
+                            label: name,
+                            monitor: winutil::output_for_monitor(fg.monitor).unwrap_or(0),
+                            pid: Some(fg.pid),
+                            exe: Some(fg.exe.clone()),
+                            hmonitor: Some(fg.monitor),
+                            window: want_window(fg.pid).then(|| winutil::main_window(fg.pid).unwrap_or(fg.hwnd)),
+                            source: Source::Monitor(0),
+                            track_focus: false,
+                        });
+                    }
+                }
+            }
+            // Not in the foreground (e.g. Klipno started mid-game, or you're tabbed out while a
+            // game loads)? Known games still get recorded; time out of focus is covered in clips.
+            if d.is_none() {
+                let exes: Vec<String> = games.games.iter().filter(|g| g.enabled).map(|g| g.exe.clone()).collect();
+                if let Some((pid, exe)) = winutil::find_processes(&exes).into_iter().next() {
+                    let window = winutil::main_window(pid);
+                    let hmon = window.map(winutil::monitor_of);
+                    d = Some(Target {
+                        label: games.get(&exe).map(|g| g.name.clone()).unwrap_or_else(|| exe.clone()),
+                        monitor: hmon.and_then(winutil::output_for_monitor).unwrap_or(0),
+                        pid: Some(pid),
+                        exe: Some(exe),
+                        hmonitor: hmon,
+                        window: if want_window(pid) { window } else { None },
+                        source: Source::Monitor(0),
+                        track_focus: false,
+                    });
+                }
+            }
+            // Decide how to capture the game (for every way it was found: foreground or process).
+            if let Some(t) = d.as_mut() {
+                let prev = current.as_ref().filter(|c| c.pid == t.pid).map(|c| c.source);
+                let wgc = winutil::borderless_window_capture();
+                t.source = match t.window {
+                    // Windows 11: true window capture, no visible border.
+                    Some(h) if wgc => Source::Window(h),
+                    // Windows 10: capture the window's area of the monitor (no yellow border)
+                    // and cover tab-outs in clips instead. Keep the last region while the game
+                    // is minimized so alt-tabbing doesn't restart (and empty) the buffer.
+                    Some(h) => match winutil::window_region(h) {
+                        Some((out, _, _, _, _, true)) => Source::Monitor(out),
+                        Some((output, x, y, w, hgt, false)) => Source::Region { output, x, y, w, h: hgt },
+                        None => prev.unwrap_or(Source::Monitor(t.monitor)),
+                    },
+                    None => Source::Monitor(t.monitor),
+                };
+                t.track_focus = t.window.is_some() && !wgc;
+            }
+            fallback.retain(|pid| winutil::process_alive(*pid));
+            d
+        }
+        _ => None,
+    };
+
+    let running = st.recorder.lock().unwrap().is_running();
+    // Focus tracking is part of the recorder's setup, so a change in it also restarts it.
+    let key = |t: &Target| (t.source, t.pid, t.track_focus);
+    let changed = desired.as_ref().map(key) != current.as_ref().map(key);
+    // A new window for the same game (or a window->monitor fallback) isn't a new session.
+    let new_session = desired.as_ref().map(|t| t.pid) != current.as_ref().map(|t| t.pid);
+    let restart = st.restart.swap(false, Ordering::SeqCst);
+
+    match &desired {
+        None => {
+            if running || current.is_some() {
+                if let Some(c) = &current {
+                    klog!("[capture] stopped recording {}", c.label);
+                }
+                st.recorder.lock().unwrap().stop();
+            }
+        }
+        Some(t) => {
+            let retry_ok = last_attempt.is_none_or(|i| i.elapsed() > Duration::from_secs(3));
+            if changed || restart || (!running && retry_ok) {
+                *last_attempt = Some(Instant::now());
+                if let Ok(tl) = tools(app) {
+                    let mut rec = st.recorder.lock().unwrap();
+                    match rec.start(&settings, &tl, t.source, if t.track_focus { t.pid } else { None }) {
+                        Ok(()) => {
+                            klog!("[capture] recording {} ({:?}, {}, focus tracking {})", t.label, t.source, rec.backend, t.track_focus);
+                            if new_session && t.pid.is_some() {
+                                if let Some(exe) = &t.exe {
+                                    st.games.lock().unwrap().touch(exe);
+                                }
+                                drop(rec);
+                                overlay(
+                                    app,
+                                    "recording",
+                                    format!("Recording {}", t.label),
+                                    format!("Press {} to save the last {}s", hotkey_label(app), settings.replay_seconds),
+                                    t.hmonitor,
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            klog!("[capture] couldn't start recording {}: {e}", t.label);
+                            rec.last_error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    *st.target.lock().unwrap() = desired;
+    drop(last_attempt);
+    emit_status(app);
+}
+
+fn spawn_director(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        director_tick(&app);
+        std::thread::sleep(Duration::from_secs(1));
+    });
+}
+
+// ---------------------------------------------------------------- saving
+
+/// One clip being built in the background.
+struct SaveJob {
+    id: u64,
+    snapshot: recorder::Snapshot,
+    settings: Settings,
+    out: PathBuf,
+}
+
+/// Builds clips one after another off the hotkey path, so pressing the hotkey never waits on
+/// FFmpeg and several presses in a row all get saved.
+fn save_worker(app: &AppHandle) -> &'static std::sync::mpsc::Sender<SaveJob> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<SaveJob>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<SaveJob>();
+        let app = app.clone();
+        std::thread::Builder::new()
+            .name("klipno-save".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let res = tools(&app).and_then(|t| job.snapshot.finish(&job.settings, &t, &job.out).map_err(err));
+                    match res {
+                        Ok(saved) => {
+                            klog!("[clip] saved {} ({:.1}s hidden)", saved.path.display(), saved.hidden_secs);
+                            run_cleanup(&app);
+                            let _ = app.emit("clip-saved", ClipDone { id: job.id, path: Some(saved.path), error: None, hidden_secs: saved.hidden_secs });
+                        }
+                        Err(e) => {
+                            klog!("[clip] failed: {e}");
+                            overlay(&app, "error", "Couldn't save clip".into(), e.clone(), None);
+                            let _ = app.emit("clip-error", ClipDone { id: job.id, path: None, error: Some(e), hidden_secs: 0.0 });
+                        }
+                    }
+                }
+            })
+            .expect("save worker");
+        tx
+    })
+}
+
+/// Sent when the hotkey is pressed (instantly) ...
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ClipStarted {
+    id: u64,
+    label: String,
+    secs: u32,
+}
+
+/// ... and when that clip is finished (or failed).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ClipDone {
+    id: u64,
+    path: Option<PathBuf>,
+    error: Option<String>,
+    /// Seconds covered by the "Game not in focus" card.
+    hidden_secs: f64,
+}
+
+/// Applies the storage limits (oldest clips go to the Recycle Bin). Off unless configured.
+fn run_cleanup(app: &AppHandle) {
+    let s = state(app).settings.lock().unwrap().clone();
+    let max_bytes = (s.storage_limit_gb > 0.0).then(|| (s.storage_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64);
+    let max_age = (s.max_clip_age_days > 0).then(|| s.max_clip_age_days as u64 * 86_400_000);
+    if max_bytes.is_none() && max_age.is_none() {
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let doomed = clips::plan_cleanup(&list_clips_marked(app), max_bytes, max_age, now);
+    if doomed.is_empty() {
+        return;
+    }
+    match trash::delete_all(&doomed) {
+        Ok(()) => klog!("[storage] moved {} old clip(s) to the Recycle Bin", doomed.len()),
+        Err(e) => klog!("[storage] cleanup failed: {e}"),
+    }
+    let _ = app.emit("library-changed", ());
+}
+
+/// Plays the configured clip sound (if enabled).
+fn play_clip_sound(settings: &Settings) {
+    if !settings.play_sound_on_save {
+        return;
+    }
+    match sounds::resolve(&settings.clip_sound, &settings.clip_sound_path) {
+        Ok(samples) => sounds::play(samples, settings.clip_sound_volume),
+        Err(_) => sounds::play(sounds::builtin("chime"), settings.clip_sound_volume),
+    }
+}
+
+/// The hotkey path: feedback first (sound + notification, instantly), then grab the buffer
+/// (milliseconds) and hand the slow part to the save worker.
+fn trigger_save(app: &AppHandle) {
+    let pressed_at = std::time::SystemTime::now();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let st = state(&app);
+        {
+            let mut last = st.last_press.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let settings = st.settings.lock().unwrap().clone();
+        let target = st.target.lock().unwrap().clone();
+        let monitor = target.as_ref().and_then(|t| t.hmonitor);
+
+        let rec = st.recorder.lock().unwrap();
+        if !rec.is_running_now() {
+            drop(rec);
+            let body = match settings.capture_mode.as_str() {
+                "games" => "No game detected. Switch to Desktop mode to clip anything on screen.",
+                "off" => "Recording is off. Turn it on from Klipno's top bar.",
+                _ => "The replay buffer isn't running.",
+            };
+            overlay(&app, "error", "Not recording".into(), body.into(), None);
+            let _ = app.emit("clip-error", ClipDone { id: 0, path: None, error: Some(body.into()), hidden_secs: 0.0 });
+            return;
+        }
+        // Instant feedback: sound, on-screen notification (on whichever screen you're using:
+        // the game's if you're in it, otherwise where your focus is) and an in-app toast.
+        play_clip_sound(&settings);
+        let secs = rec.buffered_secs(&settings).round() as u32;
+        let label = target.as_ref().map(|t| t.label.clone()).unwrap_or_else(|| "Desktop".into());
+        let in_game = target.as_ref().and_then(|t| t.pid).is_some_and(|pid| winutil::foreground_pid() == Some(pid));
+        overlay(&app, "saved", "Clip saved".into(), format!("{label} · last {secs}s"), if in_game { monitor } else { None });
+        static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
+        let _ = app.emit("clip-started", ClipStarted { id, label: label.clone(), secs });
+
+        let snapshot = rec.snapshot(&settings, pressed_at);
+        drop(rec);
+        let snapshot = match snapshot {
+            Ok(s) => s,
+            Err(e) => {
+                overlay(&app, "error", "Couldn't save clip".into(), e.to_string(), None);
+                let _ = app.emit("clip-error", ClipDone { id, path: None, error: Some(e.to_string()), hidden_secs: 0.0 });
+                return;
+            }
+        };
+        let app_name = match &target {
+            Some(t) if t.pid.is_some() => t.label.clone(),
+            _ => winutil::foreground_app_name().unwrap_or_else(|| "Desktop".into()),
+        };
+        let stamp = chrono::DateTime::<chrono::Local>::from(pressed_at).format("%Y-%m-%d %H-%M-%S");
+        let dir = if settings.organize_by_app { settings.clips_dir.join(&app_name) } else { settings.clips_dir.clone() };
+        let out = clips::unique_path(&dir, &format!("{app_name} {stamp}"), "mp4");
+        let _ = save_worker(&app).send(SaveJob { id, snapshot, settings, out });
+    });
+}
+
+fn apply_hotkey(app: &AppHandle, hotkey: &str) -> CmdResult<()> {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let res = if hotkey.trim().is_empty() {
+        Ok(())
+    } else {
+        gs.register(hotkey).map_err(|e| {
+            if e.to_string().contains("already registered") {
+                format!("{hotkey} is already used by another app (e.g. NVIDIA Instant Replay uses Alt+F10). Pick a different hotkey in Settings.")
+            } else {
+                format!("Couldn't register hotkey {hotkey}: {e}")
+            }
+        })
+    };
+    if let Err(e) = &res {
+        klog!("[hotkey] {e}");
+    }
+    *state(app).hotkey_error.lock().unwrap() = res.as_ref().err().cloned();
+    res
+}
+
+fn allow_asset_dirs(app: &AppHandle, settings: &Settings) {
+    let scope = app.asset_protocol_scope();
+    let _ = std::fs::create_dir_all(&settings.clips_dir);
+    let _ = scope.allow_directory(&settings.clips_dir, true);
+    let _ = scope.allow_directory(&state(app).cache_dir, true);
+    // Edit library previews: imported music and media, and the user's sound folders.
+    for dir in [music_dir(app), media_dir(app)].into_iter().flatten() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = scope.allow_directory(&dir, true);
+    }
+    for dir in &settings.sound_folders {
+        let _ = scope.allow_directory(dir, true);
+    }
+}
+
+fn persist_settings(app: &AppHandle, new: Settings) -> CmdResult<Settings> {
+    let new = new.sanitized();
+    let st = state(app);
+    let old = st.settings.lock().unwrap().clone();
+    if new.hotkey != old.hotkey {
+        apply_hotkey(app, &new.hotkey)?;
+    }
+    new.save(&st.settings_path).map_err(err)?;
+    *st.settings.lock().unwrap() = new.clone();
+    // Mic processing applies live to the running capture.
+    *st.recorder.lock().unwrap().mic_params.write().unwrap() = new.mic_params();
+    if new.ffmpeg_path != old.ffmpeg_path {
+        *st.tools.lock().unwrap() = None;
+    }
+    allow_asset_dirs(app, &new);
+    if new.launch_at_startup != old.launch_at_startup {
+        winutil::set_run_at_startup(new.launch_at_startup).map_err(err)?;
+    }
+    if new.storage_limit_gb != old.storage_limit_gb || new.max_clip_age_days != old.max_clip_age_days {
+        run_cleanup(app);
+    }
+    let monitor_changed = new.capture_mode == "desktop" && new.monitor != old.monitor;
+    if new.capture_signature() != old.capture_signature() || monitor_changed {
+        st.restart.store(true, Ordering::SeqCst);
+    }
+    Ok(new)
+}
+
+// ---------------------------------------------------------------- commands
+
+#[tauri::command]
+fn get_settings(st: State<AppState>) -> Settings {
+    st.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+async fn save_settings(app: AppHandle, settings: Settings) -> CmdResult<Settings> {
+    let s = persist_settings(&app, settings)?;
+    director_tick(&app);
+    Ok(s)
+}
+
+#[tauri::command]
+async fn set_capture_mode(app: AppHandle, mode: String) -> CmdResult<()> {
+    let mut s = state(&app).settings.lock().unwrap().clone();
+    s.capture_mode = mode;
+    persist_settings(&app, s)?;
+    director_tick(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_status(app: AppHandle) -> Status {
+    status(&app)
+}
+
+/// Same as pressing the hotkey; the result arrives as a "clip-saved" / "clip-error" event.
+#[tauri::command]
+fn save_clip(app: AppHandle) {
+    trigger_save(&app);
+}
+
+#[tauri::command]
+fn preview_sound(sound: String, path: String, volume: f32) -> CmdResult<()> {
+    let samples = sounds::resolve(&sound, &path).map_err(err)?;
+    sounds::play(samples, volume);
+    Ok(())
+}
+
+/// Imported clip sounds live here, so they keep working if the original file moves.
+fn sounds_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(err)?.join("sounds"))
+}
+
+#[derive(serde::Serialize)]
+struct SoundFile {
+    name: String,
+    path: String,
+}
+
+#[tauri::command]
+fn list_sounds(app: AppHandle) -> CmdResult<Vec<SoundFile>> {
+    let mut v: Vec<SoundFile> = std::fs::read_dir(sounds_dir(&app)?)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
+        .map(|p| SoundFile { name: p.file_stem().unwrap_or_default().to_string_lossy().into(), path: p.to_string_lossy().into() })
+        .collect();
+    v.sort_by_key(|s| s.name.to_lowercase());
+    Ok(v)
+}
+
+/// Loudness outline of an audio file for the trimmer: `PEAKS_PER_SEC` peak values (0..1) per second.
+#[derive(serde::Serialize)]
+struct SoundPeaks {
+    duration: f64,
+    peaks: Vec<f32>,
+}
+const PEAKS_PER_SEC: usize = 100;
+const PEAK_RATE: usize = 8000;
+
+#[tauri::command]
+async fn sound_peaks(app: AppHandle, path: PathBuf) -> CmdResult<SoundPeaks> {
+    // shortcut: only the first 10 minutes are drawn; enough for picking a clip sound.
+    let out = ffmpeg::command(&tools(&app)?.ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(&path)
+        .args(["-vn", "-t", "600", "-ac", "1", "-ar", &PEAK_RATE.to_string(), "-f", "f32le", "-"])
+        .output()
+        .map_err(err)?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err("Can't read that file as audio".into());
+    }
+    let samples: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    Ok(SoundPeaks {
+        duration: samples.len() as f64 / PEAK_RATE as f64,
+        peaks: samples.chunks(PEAK_RATE / PEAKS_PER_SEC).map(|c| c.iter().fold(0.0f32, |m, x| m.max(x.abs())).min(1.0)).collect(),
+    })
+}
+
+/// Lets the UI play a file the user just picked, to trim it before adding.
+#[tauri::command]
+fn allow_sound_preview(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    app.asset_protocol_scope().allow_file(&path).map_err(err)
+}
+
+/// Adds `length` seconds from `start` of any audio file FFmpeg can read (MP3, OGG, FLAC, M4A,
+/// WAV, …) to the sound library, stored as a mono WAV so playback stays instant.
+#[tauri::command]
+async fn import_sound(app: AppHandle, path: PathBuf, start: f64, length: f64) -> CmdResult<SoundFile> {
+    let start = if start.is_finite() { start.max(0.0) } else { 0.0 };
+    let length = if length.is_finite() { length.clamp(0.1, sounds::MAX_SECS as f64) } else { 3.0 };
+    // Short fades so a cut in the middle of a sound never clicks.
+    let fades = format!("afade=t=in:d=0.005,afade=t=out:st={:.3}:d=0.03", (length - 0.03).max(0.0));
+    let dir = sounds_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let stem = clips::sanitize_name(&path.file_stem().unwrap_or_default().to_string_lossy());
+    let out = clips::unique_path(&dir, if stem.is_empty() { "Sound" } else { &stem }, "wav");
+    let st = ffmpeg::command(&tools(&app)?.ffmpeg)
+        .args(["-v", "error", "-y", "-ss", &format!("{start:.3}"), "-i"])
+        .arg(&path)
+        .args(["-vn", "-t", &format!("{length:.3}"), "-af", &fades, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le"])
+        .arg(&out)
+        .output()
+        .map_err(err)?;
+    // A failed or empty conversion never lands in the library.
+    let problem = if !st.status.success() {
+        let e = String::from_utf8_lossy(&st.stderr);
+        Some(e.lines().last().unwrap_or("not an audio file").to_string())
+    } else {
+        sounds::load_wav(&out).err().map(|e| e.to_string())
+    };
+    if let Some(e) = problem {
+        let _ = std::fs::remove_file(&out);
+        return Err(format!("Can't use that file: {e}"));
+    }
+    Ok(SoundFile { name: out.file_stem().unwrap_or_default().to_string_lossy().into(), path: out.to_string_lossy().into() })
+}
+
+#[tauri::command]
+fn remove_sound(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    // Only ever delete our own copies.
+    if path.parent() != Some(sounds_dir(&app)?.as_path()) {
+        return Err("That sound isn't in Klipno's sound library".into());
+    }
+    trash::delete(&path).map_err(err)
+}
+
+/// All clips, with favorites marked.
+fn list_clips_marked(app: &AppHandle) -> Vec<clips::Clip> {
+    let st = state(app);
+    let dir = st.settings.lock().unwrap().clips_dir.clone();
+    let mut v = clips::list(&dir);
+    st.favorites.lock().unwrap().mark(&mut v);
+    v
+}
+
+#[tauri::command]
+async fn list_clips(app: AppHandle) -> CmdResult<Vec<clips::Clip>> {
+    Ok(list_clips_marked(&app))
+}
+
+#[tauri::command]
+fn set_favorite(st: State<AppState>, path: PathBuf, on: bool) {
+    st.favorites.lock().unwrap().set(&path, on);
+}
+
+/// Durations (seconds, 0 if unreadable) for the stats page; probes are cached per file.
+#[tauri::command]
+async fn clip_durations(app: AppHandle, paths: Vec<PathBuf>) -> CmdResult<Vec<f64>> {
+    let t = tools(&app)?;
+    let cache = state(&app).cache_dir.join("thumbs");
+    tauri::async_runtime::spawn_blocking(move || paths.iter().map(|p| clips::info(&t, &cache, p).map(|i| i.duration).unwrap_or(0.0)).collect())
+        .await
+        .map_err(err)
+}
+
+/// The user's own montage music (copies, so they keep working if the originals move).
+fn music_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(err)?.join("music"))
+}
+
+/// Built-in generated music was removed: delete its renders from the cache.
+fn remove_old_music_cache(app: &AppHandle) {
+    let _ = std::fs::remove_dir_all(state(app).cache_dir.join("music"));
+}
+
+
+const AUDIO_EXTS: [&str; 7] = ["mp3", "ogg", "opus", "wav", "flac", "m4a", "aac"];
+const MEDIA_EXTS: [&str; 10] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "mp4", "mov", "webm", "mkv"];
+
+fn has_ext(p: &std::path::Path, exts: &[&str]) -> bool {
+    p.extension().is_some_and(|e| exts.contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
+/// Files under `dir` (up to 3 levels deep) with one of `exts`.
+fn scan(dir: &std::path::Path, exts: &[&str], depth: u32, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if depth < 3 && !e.file_name().to_string_lossy().starts_with('.') {
+                scan(&p, exts, depth + 1, out);
+            }
+        } else if has_ext(&p, exts) {
+            out.push(p);
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryFile {
+    name: String,
+    path: String,
+    /// Which folder it came from ("Imported" for files copied into Klipno).
+    folder: String,
+}
+
+/// Music and sounds: files imported into Klipno plus everything in the user's sound folders.
+#[tauri::command]
+async fn sound_library(app: AppHandle) -> CmdResult<Vec<LibraryFile>> {
+    let imported = music_dir(&app)?;
+    let folders = state(&app).settings.lock().unwrap().sound_folders.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut v = Vec::new();
+        let mut add = |dir: &std::path::Path, label: String| {
+            let mut files = Vec::new();
+            scan(dir, &AUDIO_EXTS, 0, &mut files);
+            files.sort_by_key(|p| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
+            v.extend(files.into_iter().map(|p| LibraryFile { name: p.file_stem().unwrap_or_default().to_string_lossy().into(), path: p.display().to_string(), folder: label.clone() }));
+        };
+        add(&imported, "Imported".into());
+        for f in &folders {
+            add(f, f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned()));
+        }
+        v
+    })
+    .await
+    .map_err(err)
+}
+
+/// Adds a folder to the Sounds library (it's scanned, never modified).
+#[tauri::command]
+fn add_sound_folder(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    if !path.is_dir() {
+        return Err("That folder doesn't exist".into());
+    }
+    let mut s = state(&app).settings.lock().unwrap().clone();
+    if !s.sound_folders.contains(&path) {
+        s.sound_folders.push(path.clone());
+        persist_settings(&app, s)?;
+    }
+    let _ = app.asset_protocol_scope().allow_directory(&path, true);
+    Ok(())
+}
+
+#[tauri::command]
+fn remove_sound_folder(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    let mut s = state(&app).settings.lock().unwrap().clone();
+    s.sound_folders.retain(|f| f != &path);
+    persist_settings(&app, s)?;
+    Ok(())
+}
+
+/// Images and videos the user imported for edits (copies, like the sound library).
+fn media_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(err)?.join("media"))
+}
+
+#[tauri::command]
+fn list_media(app: AppHandle) -> CmdResult<Vec<LibraryFile>> {
+    let mut files = Vec::new();
+    scan(&media_dir(&app)?, &MEDIA_EXTS, 2, &mut files);
+    files.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    files.reverse();
+    Ok(files.into_iter().map(|p| LibraryFile { name: p.file_stem().unwrap_or_default().to_string_lossy().into(), path: p.display().to_string(), folder: "Media".into() }).collect())
+}
+
+#[tauri::command]
+async fn import_media(app: AppHandle, paths: Vec<PathBuf>) -> CmdResult<()> {
+    let dir = media_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        for p in paths {
+            if !has_ext(&p, &MEDIA_EXTS) {
+                return Err(format!("{} isn't an image or video Klipno can use", p.display()));
+            }
+            let stem = clips::sanitize_name(&p.file_stem().unwrap_or_default().to_string_lossy());
+            let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+            let out = clips::unique_path(&dir, if stem.is_empty() { "Media" } else { &stem }, &ext);
+            std::fs::copy(&p, &out).map_err(err)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn remove_media(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    if path.parent() != Some(media_dir(&app)?.as_path()) {
+        return Err("That file isn't in Klipno's media library".into());
+    }
+    trash::delete(&path).map_err(err)
+}
+
+/// Adds a song to the montage music library after checking FFmpeg can read its audio.
+#[tauri::command]
+async fn import_music(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    let t = tools(&app)?;
+    let dir = music_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if montage::decode_mono(&t, &path, 1000).len() < 5000 {
+            return Err("Can't use that file: it has no readable audio (or is under 5 seconds)".to_string());
+        }
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let stem = clips::sanitize_name(&path.file_stem().unwrap_or_default().to_string_lossy());
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "mp3".into());
+        let out = clips::unique_path(&dir, if stem.is_empty() { "Song" } else { &stem }, &ext);
+        std::fs::copy(&path, &out).map_err(err)?;
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn remove_music(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    // Only ever delete our own copies.
+    if path.parent() != Some(music_dir(&app)?.as_path()) {
+        return Err("That song isn't in Klipno's music library".into());
+    }
+    trash::delete(&path).map_err(err)
+}
+
+#[derive(Clone, Serialize)]
+struct MontageProgress {
+    pct: f64,
+    label: String,
+}
+
+/// Resolves a music id (a music-library song) to its file.
+fn resolve_music(app: &AppHandle, id: &str) -> CmdResult<Option<(PathBuf, Option<f64>)>> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let _ = app;
+    let p = PathBuf::from(id);
+    if !p.is_file() || !has_ext(&p, &AUDIO_EXTS) {
+        return Err("That song isn't there anymore".into());
+    }
+    Ok(Some((p, None)))
+}
+
+/// Throttled `edit-progress` events ({ pct, label }).
+fn progress_emitter(app: &AppHandle) -> impl Fn(f64, &str) + Send + 'static {
+    let app = app.clone();
+    let last = Mutex::new(Instant::now() - Duration::from_secs(1));
+    move |p, label| {
+        let mut l = last.lock().unwrap();
+        if p >= 1.0 || l.elapsed() > Duration::from_millis(100) {
+            *l = Instant::now();
+            let _ = app.emit("edit-progress", MontageProgress { pct: p, label: label.into() });
+        }
+    }
+}
+
+/// Builds an edit project: the best moment of each clip, cut on the music's beat.
+#[tauri::command]
+async fn auto_montage(app: AppHandle, request: montage::AutoRequest) -> CmdResult<montage::Project> {
+    let t = tools(&app)?;
+    let music = resolve_music(&app, &request.music)?;
+    let progress = progress_emitter(&app);
+    tauri::async_runtime::spawn_blocking(move || montage::auto(&t, &request, music, progress)).await.map_err(err)?.map_err(err)
+}
+
+/// Renders an edit project into the clips folder's "Montages" folder.
+#[tauri::command]
+async fn export_project(app: AppHandle, project: montage::Project, name: String) -> CmdResult<PathBuf> {
+    if let Some(missing) = project.items.iter().map(|it| &it.clip).chain(project.audio.iter().map(|a| &a.file)).find(|p| !p.is_file()) {
+        return Err(format!("Something on the timeline no longer exists: {}", missing.display()));
+    }
+    let t = tools(&app)?;
+    let s = state(&app).settings.lock().unwrap().clone();
+    let backend = ffmpeg::resolve_backend(&s.encoder, &t);
+    let codec = if s.codec == "av1" || s.codec == "hevc" { s.codec.clone() } else { "h264".into() };
+    let dir = s.clips_dir.join("Montages");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let stem = clips::sanitize_name(&name);
+    let out = clips::unique_path(&dir, if stem.is_empty() { "Edit" } else { &stem }, "mp4");
+    let out2 = out.clone();
+    let progress = progress_emitter(&app);
+    tauri::async_runtime::spawn_blocking(move || montage::render(&t, &backend, &codec, &project, &out2, progress)).await.map_err(err)?.map_err(err)?;
+    let _ = app.emit("library-changed", ());
+    Ok(out)
+}
+
+#[tauri::command]
+async fn clip_meta(app: AppHandle, path: PathBuf) -> CmdResult<clips::ClipMeta> {
+    let t = tools(&app)?;
+    let cache = state(&app).cache_dir.join("thumbs");
+    tauri::async_runtime::spawn_blocking(move || clips::meta(&t, &cache, &path)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+async fn timeline_assets(app: AppHandle, path: PathBuf) -> CmdResult<clips::TimelineAssets> {
+    let t = tools(&app)?;
+    let cache = state(&app).cache_dir.join("thumbs");
+    tauri::async_runtime::spawn_blocking(move || clips::timeline_assets(&t, &cache, &path)).await.map_err(err)?.map_err(err)
+}
+
+/// Moves clips to the Recycle Bin.
+#[tauri::command]
+async fn delete_clips(paths: Vec<PathBuf>) -> CmdResult<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    trash::delete_all(&paths).map_err(err)
+}
+
+#[tauri::command]
+async fn rename_clip(app: AppHandle, path: PathBuf, name: String) -> CmdResult<PathBuf> {
+    let new = clips::rename(&path, &name).map_err(err)?;
+    state(&app).favorites.lock().unwrap().moved(&path, &new);
+    Ok(new)
+}
+
+#[tauri::command]
+fn show_in_folder(path: PathBuf) -> CmdResult<()> {
+    use std::os::windows::process::CommandExt;
+    // Explorer only understands `/select,"C:\path with spaces\file.mp4"`: the path quoted, the
+    // switch not. A normal `.arg()` would quote the whole thing, and Explorer would then ignore
+    // /select and just open a default window. It also wants backslashes.
+    let target = path.to_string_lossy().replace('/', "\\");
+    if !std::path::Path::new(&target).exists() {
+        return Err("That clip no longer exists".into());
+    }
+    std::process::Command::new("explorer").raw_arg(format!("/select,\"{target}\"")).spawn().map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_clips_folder(st: State<AppState>) -> CmdResult<()> {
+    let dir = st.settings.lock().unwrap().clips_dir.clone();
+    let _ = std::fs::create_dir_all(&dir);
+    std::process::Command::new("explorer").arg(dir).spawn().map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_clip(app: AppHandle, request: editor::ExportRequest) -> CmdResult<PathBuf> {
+    let t = tools(&app)?;
+    let (backend, codec) = {
+        let s = state(&app).settings.lock().unwrap().clone();
+        (ffmpeg::resolve_backend(&s.encoder, &t), if s.codec == "av1" || s.codec == "hevc" { s.codec } else { "h264".into() })
+    };
+    let app2 = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let last = Mutex::new(Instant::now() - Duration::from_secs(1));
+        editor::export(&t, &backend, &codec, &request, |p| {
+            let mut l = last.lock().unwrap();
+            if p >= 1.0 || l.elapsed() > Duration::from_millis(100) {
+                *l = Instant::now();
+                let _ = app2.emit("export-progress", p);
+            }
+        })
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    let _ = app.emit("library-changed", &out);
+    Ok(out)
+}
+
+#[tauri::command]
+fn list_monitors() -> Vec<winutil::Output> {
+    winutil::outputs()
+}
+
+#[tauri::command]
+async fn list_mics() -> Vec<String> {
+    audio::list_inputs()
+}
+
+#[tauri::command]
+fn list_games(st: State<AppState>) -> Vec<games::Game> {
+    let mut g = st.games.lock().unwrap().games.clone();
+    g.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+    g
+}
+
+#[derive(serde::Serialize)]
+struct RunningApp {
+    exe: String,
+    path: String,
+    title: String,
+}
+
+/// Apps with a window right now, for "Add game": one entry per program, Klipno and the shell left out.
+#[tauri::command]
+fn running_apps() -> Vec<RunningApp> {
+    let me = std::process::id();
+    let mut apps: Vec<RunningApp> = winutil::windowed_apps()
+        .into_iter()
+        .filter(|(pid, ..)| *pid != me)
+        .map(|(_, path, title)| RunningApp {
+            exe: std::path::Path::new(&path).file_name().unwrap_or_default().to_string_lossy().to_lowercase(),
+            path,
+            title,
+        })
+        .filter(|a| !matches!(a.exe.as_str(), "explorer.exe" | "textinputhost.exe" | "shellexperiencehost.exe" | "searchhost.exe" | "startmenuexperiencehost.exe"))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    apps.retain(|a| seen.insert(a.exe.clone()));
+    apps.sort_by_key(|a| a.title.to_lowercase());
+    apps
+}
+
+#[tauri::command]
+fn add_game(st: State<AppState>, path: PathBuf) -> CmdResult<games::Game> {
+    st.games.lock().unwrap().add_manual(&path).ok_or_else(|| "Not a valid program".to_string())
+}
+
+#[tauri::command]
+fn update_game(app: AppHandle, exe: String, enabled: Option<bool>, name: Option<String>) {
+    state(&app).games.lock().unwrap().update(&exe, enabled, name);
+    director_tick(&app);
+}
+
+#[tauri::command]
+fn remove_game(app: AppHandle, exe: String) {
+    state(&app).games.lock().unwrap().remove(&exe);
+    director_tick(&app);
+}
+
+#[tauri::command]
+async fn mic_test_start(app: AppHandle, device: String, params: micfx::MicParams) -> CmdResult<()> {
+    let st = state(&app);
+    if let Some(mut old) = st.mic_test.lock().unwrap().take() {
+        old.stop();
+    }
+    let app2 = app.clone();
+    let test = mictest::MicTest::start(device, params, move |levels| {
+        let _ = app2.emit_to("main", "mic-level", levels);
+    })
+    .map_err(err)?;
+    *st.mic_test.lock().unwrap() = Some(test);
+    Ok(())
+}
+
+#[tauri::command]
+fn mic_test_update(st: State<AppState>, params: micfx::MicParams) {
+    if let Some(t) = st.mic_test.lock().unwrap().as_ref() {
+        t.update(params);
+    }
+}
+
+#[tauri::command]
+async fn mic_test_stop(app: AppHandle) {
+    let test = state(&app).mic_test.lock().unwrap().take();
+    if let Some(mut t) = test {
+        t.stop();
+    }
+}
+
+#[derive(Serialize)]
+struct MicSample {
+    original: PathBuf,
+    processed: PathBuf,
+}
+
+/// Records a few seconds through the test chain and writes original + processed WAVs.
+#[tauri::command]
+async fn mic_test_record(app: AppHandle, seconds: f32) -> CmdResult<MicSample> {
+    let st = state(&app);
+    let handle = st.mic_test.lock().unwrap().as_ref().map(|t| t.capture_handle()).ok_or("Start the microphone test first")?;
+    let dir = st.cache_dir.join("mictest");
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<MicSample> {
+        let (raw, processed) = handle.record(seconds.clamp(1.0, 15.0))?;
+        std::fs::create_dir_all(&dir)?;
+        // Old takes are removed; unique names keep the webview from replaying a cached file.
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let stamp = chrono::Local::now().format("%H%M%S%3f");
+        let original = dir.join(format!("original_{stamp}.wav"));
+        let processed_path = dir.join(format!("processed_{stamp}.wav"));
+        mictest::write_wav(&original, &raw)?;
+        mictest::write_wav(&processed_path, &processed)?;
+        Ok(MicSample { original, processed: processed_path })
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+#[tauri::command]
+fn open_logs_folder() -> CmdResult<()> {
+    let dir = log::dir().ok_or("Logging isn't available")?;
+    std::process::Command::new("explorer").arg(dir).spawn().map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_outputs() -> Vec<String> {
+    audio::list_outputs()
+}
+
+/// Lets Settings preview the on-screen notification.
+#[tauri::command]
+fn test_overlay(app: AppHandle) {
+    overlay(&app, "recording", "Recording Example Game".into(), format!("Press {} to save a clip", hotkey_label(&app)), None);
+}
+
+// ---------------------------------------------------------------- app
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn set_mode_from_tray(app: &AppHandle, mode: &str) {
+    let mut s = state(app).settings.lock().unwrap().clone();
+    s.capture_mode = mode.into();
+    let _ = persist_settings(app, s);
+    let app = app.clone();
+    std::thread::spawn(move || director_tick(&app));
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let save = MenuItem::with_id(app, "save", "Save clip", true, None::<&str>)?;
+    let games = MenuItem::with_id(app, "mode_games", "Record games automatically", true, None::<&str>)?;
+    let desktop = MenuItem::with_id(app, "mode_desktop", "Record desktop", true, None::<&str>)?;
+    let off = MenuItem::with_id(app, "mode_off", "Stop recording", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Klipno", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&save, &sep, &games, &desktop, &off, &sep2, &open, &quit])?;
+    TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().cloned().expect("app icon"))
+        .tooltip("Klipno")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "save" => trigger_save(app),
+            "mode_games" => set_mode_from_tray(app, "games"),
+            "mode_desktop" => set_mode_from_tray(app, "desktop"),
+            "mode_off" => set_mode_from_tray(app, "off"),
+            "open" => show_main(app),
+            "quit" => {
+                state(app).recorder.lock().unwrap().stop();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                show_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // FFmpeg recorders must never outlive Klipno.
+    if !winutil::kill_children_on_exit() {
+        klog!("[klipno] couldn't set up child-process cleanup");
+    }
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, ev| {
+                    if ev.state == ShortcutState::Pressed {
+                        trigger_save(app);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let handle = app.handle().clone();
+            if let Ok(dir) = app.path().app_log_dir() {
+                log::init(dir);
+            }
+            klog!("[klipno] {} {} starting", app.package_info().name, app.package_info().version);
+            let config_dir = app.path().app_config_dir()?;
+            let cache_dir = app.path().app_cache_dir()?;
+            let settings_path = config_dir.join("settings.json");
+            let settings = Settings::load(&settings_path);
+            if !settings_path.exists() {
+                let _ = settings.save(&settings_path);
+            }
+            app.manage(AppState {
+                recorder: Mutex::new(Recorder::new(cache_dir.join("buffer"))),
+                games: Mutex::new(GameList::load(config_dir.join("games.json"))),
+            favorites: Mutex::new(clips::Favorites::load(config_dir.join("favorites.json"))),
+                settings: Mutex::new(settings.clone()),
+                settings_path,
+                cache_dir,
+                tools: Mutex::new(None),
+                tools_error: Mutex::new(None),
+                target: Mutex::new(None),
+                director: Mutex::new(None),
+                restart: AtomicBool::new(false),
+                last_press: Mutex::new(None),
+                hotkey_error: Mutex::new(None),
+                overlay_gen: AtomicU64::new(0),
+                mic_test: Mutex::new(None),
+                window_fallback: Mutex::new(Default::default()),
+            });
+            *state(&handle).recorder.lock().unwrap().mic_params.write().unwrap() = settings.mic_params();
+            allow_asset_dirs(&handle, &settings);
+            if let Err(e) = apply_hotkey(&handle, &settings.hotkey) {
+                klog!("{e}");
+            }
+            build_tray(&handle)?;
+            create_overlay(&handle)?;
+            sounds::warm_up();
+            remove_old_music_cache(&handle);
+
+            // Refresh the startup entry (the exe may have moved after an update/reinstall).
+            if settings.launch_at_startup {
+                let _ = winutil::set_run_at_startup(true);
+            }
+            if !std::env::args().any(|a| a == "--minimized") && !settings.start_minimized {
+                show_main(&handle);
+            }
+
+            // Probing encoders takes a moment; do it off the UI thread.
+            let h2 = handle.clone();
+            std::thread::spawn(move || {
+                match tools(&h2) {
+                    Ok(t) => klog!("[klipno] {} · encoders: {:?}", t.version, t.backends),
+                    Err(e) => klog!("[klipno] {e}"),
+                }
+                run_cleanup(&h2);
+                spawn_director(h2);
+            });
+            Ok(())
+        })
+        .on_window_event(|window, ev| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = ev {
+                let app = window.app_handle();
+                if state(app).settings.lock().unwrap().close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    state(app).recorder.lock().unwrap().stop();
+                    app.exit(0);
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            set_capture_mode,
+            get_status,
+            save_clip,
+            list_sounds,
+            running_apps,
+            allow_sound_preview,
+            sound_peaks,
+            import_sound,
+            remove_sound,
+            list_clips,
+            set_favorite,
+            clip_durations,
+            auto_montage,
+            export_project,
+            sound_library,
+            add_sound_folder,
+            remove_sound_folder,
+            list_media,
+            import_media,
+            remove_media,
+            import_music,
+            remove_music,
+            clip_meta,
+            timeline_assets,
+            delete_clips,
+            rename_clip,
+            show_in_folder,
+            open_clips_folder,
+            export_clip,
+            list_monitors,
+            list_mics,
+            list_games,
+            add_game,
+            update_game,
+            remove_game,
+            test_overlay,
+            mic_test_start,
+            mic_test_update,
+            mic_test_stop,
+            mic_test_record,
+            preview_sound,
+            open_logs_folder,
+            list_outputs,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Klipno");
+
+    app.run(|app, ev| {
+        if let RunEvent::Exit = ev {
+            if let Some(st) = app.try_state::<AppState>() {
+                st.recorder.lock().unwrap().stop();
+            }
+        }
+    });
+}

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Klipno app icon: an "instant replay" ring around a play button.
+       Source for all generated icon sizes (pnpm tauri icon src-tauri/icons/app-icon.png). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff3d64"/>
+      <stop offset="1" stop-color="#ff7a2e"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#7a0a1f" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect x="56" y="56" width="912" height="912" rx="224" fill="url(#bg)"/>
+  <rect x="56" y="56" width="912" height="912" rx="224" fill="url(#shine)"/>
+
+  <g filter="url(#shadow)" fill="#ffffff" stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round">
+    <!-- replay ring: 300 degrees clockwise from top-right to top-left -->
+    <path d="M637 295.5 A250 250 0 1 1 387 295.5" fill="none" stroke-width="84"/>
+    <!-- arrowhead at the end of the ring, pointing along its direction of travel -->
+    <path d="M470 247 L322 236 L398 364 Z" stroke-width="34"/>
+    <!-- play triangle -->
+    <path d="M462 404 L462 620 L640 512 Z" stroke-width="40"/>
+  </g>
+</svg>

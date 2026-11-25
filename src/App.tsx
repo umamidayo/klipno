@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { api, Clip, errText, prettyHotkey, Settings, Status } from "./lib/api";
+import Library from "./views/Library";
+import Editor from "./views/Editor";
+import SettingsView from "./views/Settings";
+import Welcome from "./views/Welcome";
+import Home from "./views/Home";
+import Studio from "./views/Studio";
+import { Toasts, useToasts } from "./components/Toasts";
+import { Icon } from "./components/Icon";
+import { WindowControls } from "./components/TitleBar";
+import { ModeMenu } from "./components/ModeMenu";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import logo from "./assets/klipno.svg";
+
+type View =
+  | { name: "home" }
+  /** `auto`: open Auto montage with these clips. */
+  | { name: "edit"; auto?: string[] }
+  /** `open`: clip to show in the viewer over the library. */
+  | { name: "library"; open?: string }
+  | { name: "settings" }
+  | { name: "editor"; clip: Clip };
+
+export default function App() {
+  const [view, setView] = useState<View>({ name: "home" });
+  const [status, setStatus] = useState<Status | null>(null);
+  /** Only needed to know whether to show the first-run welcome. */
+  const [settings, setSettings] = useState<Settings | null>(null);
+  useEffect(() => void api.getSettings().then(setSettings).catch(() => {}), []);
+  const onboarding = settings !== null && !settings.onboarded;
+  const [libraryVersion, setLibraryVersion] = useState(0);
+  const toasts = useToasts();
+  const toastRef = useRef(toasts);
+  toastRef.current = toasts;
+  /** Clip job id -> its toast, so "Clipped! saving…" becomes "Clip saved". */
+  const pendingClips = useRef(new Map<number, number>());
+
+  useEffect(() => {
+    api.getStatus().then(setStatus);
+    const un = [
+      listen<Status>("status", (e) => setStatus(e.payload)),
+      // Hotkey pressed: show feedback immediately; the same toast updates when the clip is ready.
+      listen<{ id: number; label: string; secs: number }>("clip-started", (e) => {
+        const toastId = toastRef.current.push({ kind: "progress", title: "Clipped!", body: `${e.payload.label} · last ${e.payload.secs}s · saving…` });
+        pendingClips.current.set(e.payload.id, toastId);
+      }),
+      listen<{ id: number; path: string; hiddenSecs: number }>("clip-saved", (e) => {
+        setLibraryVersion((v) => v + 1);
+        const { id, path, hiddenSecs } = e.payload;
+        const toast = {
+          kind: "success" as const,
+          title: "Clip saved",
+          body: path.split(/[\\/]/).pop() + (hiddenSecs >= 0.5 ? ` · ${Math.round(hiddenSecs)}s hidden while tabbed out` : ""),
+          action: { label: "Show", run: () => api.showInFolder(path) },
+        };
+        const toastId = pendingClips.current.get(id);
+        pendingClips.current.delete(id);
+        if (toastId === undefined || !toastRef.current.update(toastId, toast)) toastRef.current.push(toast);
+      }),
+      listen("library-changed", () => setLibraryVersion((v) => v + 1)),
+      listen<{ id: number; error: string }>("clip-error", (e) => {
+        const toast = { kind: "error" as const, title: "Couldn't save clip", body: e.payload.error };
+        const toastId = pendingClips.current.get(e.payload.id);
+        pendingClips.current.delete(e.payload.id);
+        if (toastId === undefined || !toastRef.current.update(toastId, toast)) toastRef.current.push(toast);
+      }),
+    ];
+    return () => un.forEach((p) => p.then((f) => f()));
+  }, []);
+
+  const saveNow = useCallback(async () => {
+    try {
+      await api.saveClip();
+    } catch (e) {
+      toasts.push({ kind: "error", title: "Couldn't save clip", body: errText(e) });
+    }
+  }, [toasts]);
+
+  const toLibrary = useCallback(() => setView({ name: "library" }), []);
+  const inLibrary = view.name === "library" || view.name === "editor";
+
+  return (
+    <div className="app">
+      <header className="titlebar" data-tauri-drag-region>
+        <div className="brand" data-tauri-drag-region>
+          <img className="brand-mark" src={logo} alt="" draggable={false} data-tauri-drag-region />
+          Klipno
+        </div>
+        {!onboarding && (
+        <>
+        <nav className="tabs">
+          <button className={view.name === "home" ? "tab active" : "tab"} onClick={() => setView({ name: "home" })}>
+            <Icon name="home" /> Home
+          </button>
+          <button className={inLibrary ? "tab active" : "tab"} onClick={toLibrary}>
+            <Icon name="grid" /> Library
+          </button>
+          <button className={view.name === "edit" ? "tab active" : "tab"} onClick={() => setView({ name: "edit" })}>
+            <Icon name="wand" /> Edit
+          </button>
+          <button className={view.name === "settings" ? "tab active" : "tab"} onClick={() => setView({ name: "settings" })}>
+            <Icon name="settings" /> Settings
+          </button>
+        </nav>
+        <div className="spacer" data-tauri-drag-region />
+        <ModeMenu status={status} toasts={toasts} />
+        <button className="btn primary" onClick={saveNow} disabled={!status?.running} title={status?.running ? "Save the last few seconds" : "Not recording right now"}>
+          <Icon name="clip" /> Save clip
+          {status?.hotkey && !status.hotkeyError && <kbd>{prettyHotkey(status.hotkey)}</kbd>}
+        </button>
+        </>
+        )}
+        {onboarding && <div className="spacer" data-tauri-drag-region />}
+        <div className="titlebar-sep" />
+        <WindowControls />
+      </header>
+
+      {status?.error && status.mode !== "off" && !status.running && status.target && (
+        <div className="banner error">
+          <Icon name="alert" />
+          <span>{status.error}</span>
+        </div>
+      )}
+      {status?.hotkeyError && (
+        <div className="banner warn">
+          <Icon name="alert" />
+          <span>{status.hotkeyError}</span>
+          <button className="btn ghost small" onClick={() => setView({ name: "settings" })}>Change hotkey</button>
+        </div>
+      )}
+
+      <main className="content view-enter" key={onboarding ? "welcome" : view.name}>
+        <ErrorBoundary resetKey={view.name}>
+        {onboarding && <Welcome initial={settings} onDone={setSettings} toasts={toasts} />}
+        {!onboarding && view.name === "home" && (
+          <Home
+            status={status}
+            version={libraryVersion}
+            onOpen={(path) => setView({ name: "library", open: path })}
+            onLibrary={toLibrary}
+            onMontage={(clips) => setView({ name: "edit", auto: clips })}
+            toasts={toasts}
+          />
+        )}
+        {!onboarding && view.name === "edit" && (
+          <Studio
+            autoClips={view.auto}
+            version={libraryVersion}
+            onExported={(path) => {
+              setLibraryVersion((v) => v + 1);
+              setView({ name: "library", open: path });
+            }}
+            toasts={toasts}
+          />
+        )}
+        {!onboarding && view.name === "library" && (
+          <Library
+            version={libraryVersion}
+            status={status}
+            initialOpen={view.open}
+            onEdit={(clip) => setView({ name: "editor", clip })}
+            onMontage={(clips) => setView({ name: "edit", auto: clips })}
+            toasts={toasts}
+          />
+        )}
+        {!onboarding && view.name === "editor" && (
+          <Editor
+            clip={view.clip}
+            onClose={() => setView({ name: "library", open: view.clip.path })}
+            onSaved={(path) => {
+              // Back to the library, playing the edited clip.
+              setLibraryVersion((v) => v + 1);
+              setView({ name: "library", open: path });
+            }}
+            toasts={toasts}
+          />
+        )}
+        {!onboarding && view.name === "settings" && <SettingsView status={status} toasts={toasts} />}
+        </ErrorBoundary>
+      </main>
+      <Toasts toasts={toasts} />
+    </div>
+  );
+}

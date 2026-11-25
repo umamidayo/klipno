@@ -1,0 +1,31 @@
+import React from "react";
+import ReactDOM from "react-dom/client";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import App from "./App";
+import Overlay from "./views/Overlay";
+import { ConfirmProvider } from "./components/Confirm";
+import { api } from "./lib/api";
+import { applyCachedTheme, applyTheme } from "./lib/theme";
+import "./styles.css";
+
+// Suppress the browser context menu so it feels like a native app.
+window.addEventListener("contextmenu", (e) => {
+  if (!(e.target as HTMLElement).closest("input")) e.preventDefault();
+});
+
+const isOverlay = getCurrentWindow().label === "overlay";
+if (isOverlay) document.documentElement.classList.add("overlay-root");
+applyCachedTheme();
+api.getSettings().then((s) => applyTheme(s)).catch(() => {});
+
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+  <React.StrictMode>
+    {isOverlay ? (
+      <Overlay />
+    ) : (
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    )}
+  </React.StrictMode>,
+);

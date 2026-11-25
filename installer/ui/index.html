@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Klipno Setup</title>
+<style>
+  :root {
+    --bg: #0d0f14; --bg-2: #13161d; --surface: #181c25; --surface-2: #1f2430;
+    --border: #272d3a; --border-strong: #353d4e;
+    --text: #e8ebf2; --text-2: #a3abbd; --text-3: #6c7489;
+    --accent: #ff4655; --grad: linear-gradient(135deg, #ff3d64, #ff7a2e);
+    --danger: #ff4655; --ok: #3ddc97;
+    --ease: cubic-bezier(.2, .8, .2, 1);
+    color-scheme: dark;
+    font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px; color: var(--text); -webkit-font-smoothing: antialiased;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; overflow: hidden; user-select: none; }
+  body {
+    background: radial-gradient(700px 380px at 50% -20%, rgba(255, 70, 85, .18), transparent 65%), var(--bg);
+    display: flex; flex-direction: column;
+  }
+  button { font: inherit; color: inherit; }
+
+  /* title bar */
+  .bar { height: 40px; display: flex; align-items: center; padding-left: 14px; gap: 8px; flex-shrink: 0; }
+  .bar .name { font-weight: 650; font-size: 12.5px; color: var(--text-2); }
+  .bar .grow { flex: 1; align-self: stretch; }
+  .win { width: 44px; align-self: stretch; border: none; background: none; color: var(--text-2); display: grid; place-items: center; cursor: default; }
+  .win:hover { background: rgba(255,255,255,.07); color: var(--text); }
+  .win.close:hover { background: #e81123; color: #fff; }
+  .win svg { width: 12px; height: 12px; }
+
+  main { flex: 1; position: relative; }
+  .screen { position: absolute; inset: 0; padding: 6px 36px 26px; display: flex; flex-direction: column; animation: in .35s var(--ease); }
+  .screen[hidden] { display: none; }
+  @keyframes in { from { opacity: 0; transform: translateX(18px); } }
+
+  .hero { display: flex; align-items: center; gap: 18px; margin: 6px 0 20px; }
+  .logo { width: 64px; height: 64px; filter: drop-shadow(0 10px 24px rgba(255, 70, 85, .35)); animation: pop .6s var(--ease); }
+  @keyframes pop { from { transform: scale(.5) rotate(-20deg); opacity: 0; } }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -.02em; }
+  .sub { margin: 4px 0 0; color: var(--text-2); }
+
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .row { display: flex; align-items: center; gap: 14px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+  .row:last-child { border-bottom: none; }
+  .row .label { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .row .label b { font-weight: 600; }
+  .row .label small { color: var(--text-3); font-size: 12px; }
+  .path { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .btn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface-2); cursor: pointer; font-weight: 600; transition: background .15s, transform .12s var(--ease), filter .15s, opacity .15s; }
+  .btn:hover:not(:disabled) { background: var(--border); }
+  .btn:active:not(:disabled) { transform: scale(.96); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { border: none; background: var(--grad); color: #fff; height: 40px; padding: 0 22px; box-shadow: 0 8px 22px rgba(255, 70, 85, .3); }
+  .btn.primary:hover:not(:disabled) { background: var(--grad); filter: brightness(1.08); }
+  .btn.danger { border: none; background: var(--danger); color: #fff; height: 40px; padding: 0 22px; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
+  .btn.ghost:hover:not(:disabled) { background: var(--surface); color: var(--text); }
+
+  .toggle { width: 40px; height: 22px; border-radius: 999px; border: none; background: var(--border-strong); position: relative; cursor: pointer; flex-shrink: 0; transition: background .2s; }
+  .toggle span { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .25s var(--ease); }
+  .toggle[aria-checked="true"] { background: var(--accent); }
+  .toggle[aria-checked="true"] span { transform: translateX(18px); }
+
+  .foot { margin-top: auto; display: flex; align-items: center; gap: 10px; padding-top: 18px; }
+  .foot .grow { flex: 1; }
+  .muted { color: var(--text-3); font-size: 12.5px; }
+  .note { margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: rgba(255, 181, 71, .08); border: 1px solid rgba(255, 181, 71, .25); color: #ffd79a; font-size: 12.5px; }
+
+  /* progress */
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 14px; }
+  .track { width: 100%; max-width: 440px; height: 8px; border-radius: 8px; background: var(--surface-2); overflow: hidden; }
+  .fill { height: 100%; width: 0; border-radius: 8px; background: var(--grad); transition: width .35s var(--ease); position: relative; overflow: hidden; }
+  .fill::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); animation: shine 1.2s infinite; }
+  @keyframes shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  .pct { font-variant-numeric: tabular-nums; font-size: 34px; font-weight: 750; letter-spacing: -.02em; }
+  .step { color: var(--text-2); min-height: 20px; }
+
+  .check { width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; background: var(--grad); box-shadow: 0 12px 30px rgba(255, 70, 85, .35); animation: pop .5s var(--ease); }
+  .check svg { width: 38px; height: 38px; stroke: #fff; stroke-dasharray: 30; stroke-dashoffset: 30; animation: draw .45s .25s var(--ease) forwards; }
+  .check.plain { background: var(--surface-2); box-shadow: none; }
+  .check.plain svg { stroke: var(--ok); }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  .center h1 { font-size: 24px; }
+  .center p { margin: 0; color: var(--text-2); max-width: 420px; line-height: 1.55; }
+  .err { color: #ffb3ba; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+</style>
+</head>
+<body>
+  <div class="bar" data-tauri-drag-region>
+    <span class="name" data-tauri-drag-region id="barName">Klipno Setup</span>
+    <div class="grow" data-tauri-drag-region></div>
+    <button class="win" id="min" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M1 6h10" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    <button class="win close" id="close" aria-label="Close"><svg viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11" stroke="currentColor" stroke-width="1.2"/></svg></button>
+  </div>
+
+  <main>
+    <!-- install / update -->
+    <section class="screen" id="s-install" hidden>
+      <div class="hero">
+        <img class="logo" src="klipno.svg" alt="" />
+        <div>
+          <h1 id="title">Install Klipno</h1>
+          <p class="sub" id="subtitle">Save the best moments of your games with one key.</p>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="row">
+          <div class="label">
+            <b>Install location</b>
+            <span class="path" id="dir"></span>
+          </div>
+          <button class="btn" id="change">Change…</button>
+        </div>
+        <div class="row">
+          <div class="label"><b>Desktop shortcut</b></div>
+          <button class="toggle" role="switch" aria-checked="true" id="desktop"><span></span></button>
+        </div>
+        <div class="row">
+          <div class="label"><b>Start menu shortcut</b><small>So you can search for Klipno.</small></div>
+          <button class="toggle" role="switch" aria-checked="true" id="startMenu"><span></span></button>
+        </div>
+      </div>
+      <div class="note" id="runningNote" hidden>Klipno is running. Setup will close it first.</div>
+      <div class="foot">
+        <span class="muted" id="size"></span>
+        <div class="grow"></div>
+        <button class="btn primary" id="go">Install</button>
+      </div>
+    </section>
+
+    <!-- uninstall -->
+    <section class="screen" id="s-uninstall" hidden>
+      <div class="hero">
+        <img class="logo" src="klipno.svg" alt="" />
+        <div>
+          <h1>Uninstall Klipno?</h1>
+          <p class="sub">Your clips stay where they are. Only the app is removed.</p>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="row">
+          <div class="label"><b>Also delete my settings</b><small>Theme, hotkey, game list and sounds. Leave off if you might reinstall.</small></div>
+          <button class="toggle" role="switch" aria-checked="false" id="removeSettings"><span></span></button>
+        </div>
+      </div>
+      <div class="foot">
+        <div class="grow"></div>
+        <button class="btn ghost" id="keep">Keep Klipno</button>
+        <button class="btn danger" id="remove">Uninstall</button>
+      </div>
+    </section>
+
+    <!-- progress -->
+    <section class="screen" id="s-progress" hidden>
+      <div class="center">
+        <div class="pct" id="pct">0%</div>
+        <div class="track"><div class="fill" id="fill"></div></div>
+        <div class="step" id="step">Getting ready…</div>
+      </div>
+    </section>
+
+    <!-- done -->
+    <section class="screen" id="s-done" hidden>
+      <div class="center">
+        <div class="check" id="doneIcon"><svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+        <h1 id="doneTitle">Klipno is ready</h1>
+        <p id="doneText">It starts recording by itself when you launch a game.</p>
+      </div>
+      <div class="foot">
+        <div class="grow"></div>
+        <button class="btn ghost" id="closeDone">Close</button>
+        <button class="btn primary" id="launch">Launch Klipno</button>
+      </div>
+    </section>
+
+    <!-- error -->
+    <section class="screen" id="s-error" hidden>
+      <div class="center">
+        <h1>Something went wrong</h1>
+        <p class="err" id="errText"></p>
+      </div>
+      <div class="foot">
+        <div class="grow"></div>
+        <button class="btn ghost" id="closeErr">Close</button>
+        <button class="btn primary" id="retry">Try again</button>
+      </div>
+    </section>
+  </main>
+
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  const win = window.__TAURI__.window.getCurrentWindow();
+  const $ = (id) => document.getElementById(id);
+  let info, dir, installedTo;
+
+  function show(id) {
+    document.querySelectorAll(".screen").forEach((s) => (s.hidden = s.id !== "s-" + id));
+  }
+  function toggle(el) {
+    el.addEventListener("click", () => el.setAttribute("aria-checked", el.getAttribute("aria-checked") !== "true"));
+  }
+  const on = (el) => el.getAttribute("aria-checked") === "true";
+  function fail(e) {
+    $("errText").textContent = String(e);
+    show("error");
+  }
+
+  $("min").onclick = () => win.minimize();
+  $("close").onclick = $("closeDone").onclick = $("closeErr").onclick = $("keep").onclick = () => invoke("quit");
+  [$("desktop"), $("startMenu"), $("removeSettings")].forEach(toggle);
+
+  listen("progress", (e) => {
+    const p = Math.round(e.payload.pct * 100);
+    $("fill").style.width = p + "%";
+    $("pct").textContent = p + "%";
+    $("step").textContent = e.payload.label;
+  });
+
+  $("change").onclick = async () => {
+    const picked = await invoke("pick_dir", { current: dir });
+    if (picked) $("dir").textContent = dir = picked;
+  };
+
+  async function runInstall() {
+    show("progress");
+    try {
+      installedTo = await invoke("install", { dir, desktop: on($("desktop")), startMenu: on($("startMenu")) });
+      $("doneTitle").textContent = info.installedDir ? "Klipno is updated" : "Klipno is ready";
+      show("done");
+    } catch (e) {
+      fail(e);
+    }
+  }
+  $("go").onclick = runInstall;
+  $("launch").onclick = () => invoke("launch", { dir: installedTo });
+
+  async function runUninstall() {
+    show("progress");
+    try {
+      const r = await invoke("uninstall", { removeSettings: on($("removeSettings")) });
+      $("doneIcon").classList.add("plain");
+      $("doneTitle").textContent = "Klipno was removed";
+      $("doneText").textContent = r.clipsDir ? `Your clips are still in ${r.clipsDir}.` : "Your clips weren't touched.";
+      $("launch").hidden = true;
+      show("done");
+    } catch (e) {
+      fail(e);
+    }
+  }
+  $("remove").onclick = runUninstall;
+  $("retry").onclick = () => (info.uninstall ? runUninstall() : runInstall());
+
+  invoke("info")
+    .then((i) => {
+      info = i;
+      if (i.uninstall) {
+        $("barName").textContent = "Uninstall Klipno";
+        return show("uninstall");
+      }
+      dir = i.installedDir || i.defaultDir;
+      $("dir").textContent = dir;
+      $("size").textContent = `Klipno ${i.version} · needs about ${i.sizeMb} MB`;
+      if (i.installedDir) {
+        // Updating keeps the existing location.
+        $("title").textContent = i.installedVersion && i.installedVersion !== i.version ? `Update Klipno to ${i.version}` : "Reinstall Klipno";
+        $("subtitle").textContent = i.installedVersion ? `You have version ${i.installedVersion}. Your clips and settings stay as they are.` : "Your clips and settings stay as they are.";
+        $("change").hidden = true;
+        $("go").textContent = i.installedVersion && i.installedVersion !== i.version ? "Update" : "Reinstall";
+      }
+      $("runningNote").hidden = !i.running;
+      show("install");
+    })
+    .catch(fail);
+</script>
+</body>
+</html>

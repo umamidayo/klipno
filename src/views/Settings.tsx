@@ -1,0 +1,1020 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { open } from "@tauri-apps/plugin-dialog";
+import { getVersion } from "@tauri-apps/api/app";
+import { api, CLIP_SOUNDS, ClipSound, errText, RunningApp, SoundFile, fmtSize, Game, micParamsOf, Monitor, prettyHotkey, Settings, Status } from "../lib/api";
+import { Icon } from "../components/Icon";
+import { MicTester } from "../components/MicTester";
+import { SoundTrimmer } from "../components/SoundTrimmer";
+import { PatchNotes } from "../components/PatchNotes";
+import logo from "../assets/klipno.svg";
+import { ACCENTS, applyTheme, PRESETS, resolveTheme, ThemeColors, TOKENS } from "../lib/theme";
+import type { ToastApi } from "../components/Toasts";
+
+const REPLAY = [15, 30, 60, 120, 300];
+const FPS = [30, 60, 120, 144];
+const HEIGHTS = [
+  { v: 0, label: "Native" },
+  { v: 1440, label: "1440p" },
+  { v: 1080, label: "1080p" },
+  { v: 720, label: "720p" },
+];
+
+/** What each quality level means. Sizes are rough figures for 1080p60 gameplay; busy scenes use more. */
+const QUALITY_INFO: Record<Settings["quality"], { title: string; text: string; mbPerMin: number }> = {
+  low: { title: "Low", text: "Smallest files. Fast motion and fine detail look soft or blocky.", mbPerMin: 45 },
+  medium: { title: "Medium", text: "Good for sharing. Slight softness in fast action.", mbPerMin: 90 },
+  high: { title: "High (recommended)", text: "Looks like the game in almost every scene.", mbPerMin: 150 },
+  ultra: { title: "Ultra", text: "Near-lossless: even fast motion and fine textures stay crisp. About twice the size of High.", mbPerMin: 300 },
+};
+
+type Page = "general" | "appearance" | "video" | "audio" | "notifications" | "games" | "storage" | "about";
+const PAGES: { id: Page; label: string; icon: string }[] = [
+  { id: "general", label: "General", icon: "settings" },
+  { id: "appearance", label: "Appearance", icon: "palette" },
+  { id: "video", label: "Video", icon: "monitor" },
+  { id: "audio", label: "Audio", icon: "volume" },
+  { id: "notifications", label: "Notifications & sound", icon: "info" },
+  { id: "games", label: "Games", icon: "gamepad" },
+  { id: "storage", label: "Storage", icon: "folder" },
+  { id: "about", label: "About", icon: "clip" },
+];
+
+export default function SettingsView({ status, toasts }: { status: Status | null; toasts: ToastApi }) {
+  const [page, setPage] = useState<Page>("general");
+  const [saved, setSaved] = useState<Settings | null>(null);
+  const [draft, setDraft] = useState<Settings | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.getSettings().then((s) => {
+      setSaved(s);
+      setDraft(s);
+    });
+  }, []);
+
+  // Preview the draft's theme live; leaving Settings goes back to the saved one.
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+  useEffect(() => {
+    if (draft) applyTheme(draft, true);
+  }, [draft?.theme, draft?.accent, draft?.customThemes]);
+  useEffect(() => () => void (savedRef.current && applyTheme(savedRef.current, true)), []);
+
+  if (!draft || !saved) return null;
+  // Functional update, so several `set` calls in one handler all land.
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft((d) => d && { ...d, [k]: v });
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const s = await api.saveSettings(draft);
+      setSaved(s);
+      setDraft(s);
+      toasts.push({ kind: "success", title: "Settings saved" });
+    } catch (e) {
+      toasts.push({ kind: "error", title: "Couldn't save settings", body: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const props = { draft, saved, set, status, toasts };
+  return (
+    <div className="settings-layout">
+      <nav className="settings-nav">
+        <h1>Settings</h1>
+        {PAGES.map((p) => (
+          <button key={p.id} className={page === p.id ? "on" : ""} onClick={() => setPage(p.id)}>
+            <Icon name={p.icon} /> {p.label}
+          </button>
+        ))}
+      </nav>
+      <div className="settings view-enter" key={page}>
+        {page === "general" && <GeneralPage {...props} />}
+        {page === "appearance" && <AppearancePage {...props} />}
+        {page === "video" && <VideoPage {...props} />}
+        {page === "audio" && <AudioPage {...props} />}
+        {page === "notifications" && <NotificationsPage {...props} />}
+        {page === "games" && <GamesPage toasts={toasts} />}
+        {page === "storage" && <StoragePage {...props} />}
+        {page === "about" && <AboutPage status={status} />}
+      </div>
+      <div className={`savebar ${dirty ? "show" : ""}`}>
+        <span>You have unsaved changes{status?.running ? " (recording restarts if needed)" : ""}.</span>
+        <button className="btn ghost" onClick={() => setDraft(saved)}>Discard</button>
+        <button className="btn primary" onClick={save} disabled={busy}>{busy ? "Saving…" : "Save changes"}</button>
+      </div>
+    </div>
+  );
+}
+
+interface PageProps {
+  draft: Settings;
+  saved: Settings;
+  set: <K extends keyof Settings>(k: K, v: Settings[K]) => void;
+  status: Status | null;
+  toasts: ToastApi;
+}
+
+// ---------------------------------------------------------------- General
+
+function GeneralPage({ draft, set }: PageProps) {
+  return (
+    <>
+      <PageHeader title="General" desc="The essentials: what Klipno records and how you clip it." />
+      <Section>
+        <Field
+          label="Record"
+          hint={
+            draft.captureMode === "games"
+              ? "Records while a game is running. When you tab out, clips show a “Game not in focus” screen instead of your desktop."
+              : draft.captureMode === "desktop"
+                ? "Always records your screen, even with no game open."
+                : "Nothing is recorded."
+          }
+        >
+          <Seg
+            value={draft.captureMode}
+            onChange={(v) => set("captureMode", v)}
+            options={[
+              { v: "games", label: "Games" },
+              { v: "desktop", label: "Desktop" },
+              { v: "off", label: "Off" },
+            ]}
+          />
+        </Field>
+        <Field label="Clip hotkey" hint="Press it any time, even in-game, to save what just happened.">
+          <HotkeyInput value={draft.hotkey} onChange={(v) => set("hotkey", v)} />
+        </Field>
+        <Field label="Clip length" hint="How far back each clip goes: pick a preset or type any length from 5 seconds to 10 minutes.">
+          <div className="row">
+            <Seg value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} options={REPLAY.map((r) => ({ v: r, label: r < 60 ? `${r}s` : `${r / 60}m` }))} />
+            <ClipLengthInput value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} />
+          </div>
+        </Field>
+      </Section>
+      <Section title="Startup">
+        <Field label="Launch when Windows starts" hint="Starts quietly in the tray, ready to clip.">
+          <Toggle value={draft.launchAtStartup} onChange={(v) => set("launchAtStartup", v)} />
+        </Field>
+        <Field label="Start minimized" hint="Open to the tray instead of showing this window.">
+          <Toggle value={draft.startMinimized} onChange={(v) => set("startMinimized", v)} />
+        </Field>
+        <Field label="Close to tray" hint="Closing the window keeps Klipno running (and recording) in the tray.">
+          <Toggle value={draft.closeToTray} onChange={(v) => set("closeToTray", v)} />
+        </Field>
+      </Section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Appearance
+
+function AppearancePage({ draft, set }: PageProps) {
+  const custom = draft.customThemes.find((c) => `custom:${c.id}` === draft.theme);
+  const current = resolveTheme({ ...draft, accent: "" });
+
+  const createCustom = () => {
+    const id = Date.now().toString(36);
+    const base = PRESETS.find((p) => p.id === draft.theme)?.name ?? custom?.name ?? "Klipno";
+    // Start from what's on screen, accent override included, so nothing jumps.
+    const colors: Record<string, string> = { ...resolveTheme(draft) };
+    const theme = { id, name: `My ${base}`, colors };
+    setMany({ customThemes: [...draft.customThemes, theme], theme: `custom:${id}`, accent: "" });
+  };
+  // `set` replaces one key from the same draft, so batch multi-key changes.
+  const setMany = (patch: Partial<Settings>) => Object.entries(patch).forEach(([k, v]) => set(k as keyof Settings, v as never));
+  const editCustom = (patch: { name?: string; colors?: Record<string, string> }) =>
+    set("customThemes", draft.customThemes.map((c) => (c.id === custom!.id ? { ...c, ...patch } : c)));
+  const deleteCustom = () => setMany({ customThemes: draft.customThemes.filter((c) => c.id !== custom!.id), theme: "klipno" });
+
+  return (
+    <>
+      <PageHeader title="Appearance" desc="Pick a theme, or make your own. Changes preview right away; save to keep them." />
+      <Section title="Theme">
+        <div className="theme-grid">
+          {PRESETS.map((p) => (
+            <ThemeCard key={p.id} name={p.name} blurb={p.blurb} colors={p.colors} on={draft.theme === p.id} onClick={() => set("theme", p.id)} />
+          ))}
+          {draft.customThemes.map((c) => (
+            <ThemeCard
+              key={c.id}
+              name={c.name || "Untitled"}
+              blurb="Your theme"
+              colors={resolveTheme({ theme: `custom:${c.id}`, accent: "", customThemes: [c] })}
+              on={draft.theme === `custom:${c.id}`}
+              onClick={() => set("theme", `custom:${c.id}`)}
+            />
+          ))}
+        </div>
+      </Section>
+      <Section>
+        <Field label="Accent color" hint="Buttons, highlights and selections. Works with any theme.">
+          <div className="swatches">
+            <button className={`swatch default ${!draft.accent ? "on" : ""}`} onClick={() => set("accent", "")}>Theme default</button>
+            {ACCENTS.map((a) => (
+              <button key={a} className={`swatch ${draft.accent === a ? "on" : ""}`} style={{ background: a }} aria-label={`Accent ${a}`} onClick={() => set("accent", a)} />
+            ))}
+            <label className="color-input" title="Pick any color">
+              <input type="color" value={draft.accent || current.accent} onChange={(e) => set("accent", e.target.value)} />
+              Custom
+            </label>
+          </div>
+        </Field>
+        <Field label="Custom theme" hint={custom ? "Editing your theme below." : "Copies the current theme so you can change any color."}>
+          <button className="btn ghost" onClick={createCustom}><Icon name="plus" /> {custom ? "Duplicate" : "Create custom theme"}</button>
+        </Field>
+      </Section>
+      {custom && (
+        <Section title="Edit custom theme">
+          <Field label="Name">
+            <div className="row">
+              <input className="grow" value={custom.name} maxLength={40} onChange={(e) => editCustom({ name: e.target.value })} />
+              <button className="btn danger-outline" onClick={deleteCustom}><Icon name="trash" /> Delete</button>
+            </div>
+          </Field>
+          <div className="token-grid">
+            {TOKENS.map((t) => (
+              <label key={t.key}>
+                {t.label}
+                <span className="color-input">
+                  <input type="color" value={current[t.key]} onChange={(e) => editCustom({ colors: { ...current, [t.key]: e.target.value } })} />
+                  <span className="mono">{current[t.key]}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </Section>
+      )}
+      <p className="muted small">Animations follow Windows: turn off Settings → Accessibility → Visual effects → Animation effects to disable them.</p>
+    </>
+  );
+}
+
+export function ThemeCard({ name, blurb, colors: c, on, onClick }: { name: string; blurb: string; colors: ThemeColors; on: boolean; onClick: () => void }) {
+  return (
+    <button className={`theme-card ${on ? "on" : ""}`} onClick={onClick} aria-pressed={on}>
+      <div className="theme-preview" style={{ background: c.bg }}>
+        <div className="tp-side" style={{ background: c["bg-2"] }}>
+          <i style={{ background: c.accent, width: "70%" }} />
+          <i style={{ background: c["text-3"], width: "90%" }} />
+          <i style={{ background: c["text-3"], width: "60%" }} />
+        </div>
+        <div className="tp-main">
+          {[0, 1].map((n) => (
+            <div key={n} className="tp-card" style={{ background: c.surface, border: `1px solid ${c.border}` }}>
+              <i style={{ background: c["surface-2"], height: 16 }} />
+              <i style={{ background: c.text, width: "80%" }} />
+              <i style={{ background: c["text-2"], width: "50%" }} />
+            </div>
+          ))}
+        </div>
+      </div>
+      <strong>{name}</strong>
+      <small>{blurb}</small>
+      {on && <span className="check"><Icon name="check" size={13} /></span>}
+    </button>
+  );
+}
+
+/** Any clip length in seconds; applied on Enter / blur and clamped to what the recorder supports. */
+export function ClipLengthInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const n = Math.round(+text);
+    if (!isFinite(n) || n <= 0) return setText(String(value));
+    const v = Math.max(5, Math.min(600, n));
+    setText(String(v));
+    onChange(v);
+  };
+  return (
+    <label className="row clip-len" title="Custom length in seconds">
+      <input
+        className="num"
+        type="number"
+        min={5}
+        max={600}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+        aria-label="Clip length in seconds"
+      />
+      <span className="unit">sec</span>
+    </label>
+  );
+}
+
+// ---------------------------------------------------------------- Video
+
+function VideoPage({ draft, set, status }: PageProps) {
+  const [monitors, setMonitors] = useState<Monitor[]>([]);
+  useEffect(() => void api.listMonitors().then(setMonitors), []);
+  const backends = status?.backends ?? [];
+  const activeBackend = draft.encoder === "auto" ? backends[0] ?? "x264" : draft.encoder;
+
+  return (
+    <>
+      <PageHeader title="Video" desc="How your clips look. The defaults are a good balance of quality and file size." />
+      <Section>
+        {draft.rateControl === "quality" ? (
+          <div className="set-field block">
+            <div className="set-label">
+              <span>Quality</span>
+              <small>
+                About {QUALITY_INFO[draft.quality].mbPerMin} MB per minute of 1080p60 gameplay (≈{" "}
+                {Math.round((QUALITY_INFO[draft.quality].mbPerMin * draft.replaySeconds) / 60)} MB per {draft.replaySeconds}s clip).
+              </small>
+            </div>
+            <div className="quality-grid" role="radiogroup" aria-label="Quality">
+              {(Object.keys(QUALITY_INFO) as Settings["quality"][]).map((q) => (
+                <button key={q} role="radio" aria-checked={draft.quality === q} className={`quality-card ${draft.quality === q ? "on" : ""}`} onClick={() => set("quality", q)}>
+                  <span className="qc-top">
+                    <strong>{QUALITY_INFO[q].title.replace(" (recommended)", "")}</strong>
+                    {q === "high" && <span className="qc-badge">Recommended</span>}
+                  </span>
+                  <span className="qc-text">{QUALITY_INFO[q].text}</span>
+                  <span className="qc-size">~{QUALITY_INFO[q].mbPerMin} MB/min</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <Field label="Quality" hint="Using a fixed bitrate instead (see Advanced).">
+            <span className="muted small">{draft.bitrateMbps} Mbps</span>
+          </Field>
+        )}
+        <Field label="Frame rate">
+          <Seg value={draft.fps} onChange={(v) => set("fps", v)} options={FPS.map((f) => ({ v: f, label: `${f} fps` }))} />
+        </Field>
+        <Field label="Resolution" hint={draft.outputHeight ? "Scaling down uses some CPU. Native is the most efficient." : "Records at your screen's resolution (most efficient)."}>
+          <Seg value={draft.outputHeight} onChange={(v) => set("outputHeight", v)} options={HEIGHTS.map((h) => ({ v: h.v, label: h.label }))} />
+        </Field>
+        <Field label="Show mouse cursor">
+          <Toggle value={draft.captureCursor} onChange={(v) => set("captureCursor", v)} />
+        </Field>
+      </Section>
+
+      <Advanced>
+        <Field
+          label="Hide other windows when you tab out of a game"
+          hint="On: while you're tabbed out, clips show a “Game not in focus” screen. Off: clips show whatever is on your screen."
+        >
+          <Toggle value={draft.gameCapture === "window"} onChange={(v) => set("gameCapture", v ? "window" : "monitor")} />
+        </Field>
+        <Field label="Display for Desktop mode">
+          <select value={draft.monitor} onChange={(e) => set("monitor", +e.target.value)}>
+            {monitors.map((m) => (
+              <option key={m.index} value={m.index}>
+                Display {m.index + 1} ({m.width}×{m.height}){m.primary ? ", primary" : ""}
+              </option>
+            ))}
+            {monitors.length === 0 && <option value={0}>Display 1</option>}
+          </select>
+        </Field>
+        <Field label="Rate control" hint={draft.rateControl === "quality" ? "Constant quality: file size follows how busy the picture is." : "Target bitrate: fast action uses about this much; quiet scenes use less."}>
+          <Seg
+            value={draft.rateControl}
+            onChange={(v) => set("rateControl", v)}
+            options={[
+              { v: "quality", label: "Quality" },
+              { v: "bitrate", label: "Bitrate" },
+            ]}
+          />
+        </Field>
+        {draft.rateControl === "bitrate" && (
+          <Field label="Bitrate" hint={`Up to ≈ ${Math.round((draft.bitrateMbps * draft.replaySeconds) / 8)} MB per ${draft.replaySeconds}s clip. 20–50 Mbps suits 1080p60; 50–100 for 1440p/4K.`}>
+            <div className="row">
+              <input type="range" min={5} max={150} step={1} value={draft.bitrateMbps} onChange={(e) => set("bitrateMbps", +e.target.value)} />
+              <input className="num" type="number" min={2} max={300} value={draft.bitrateMbps} onChange={(e) => set("bitrateMbps", Math.max(2, Math.min(300, +e.target.value || 0)))} />
+              <span className="unit">Mbps</span>
+            </div>
+          </Field>
+        )}
+        <Field label="Encoder" hint={backends.length ? `Your GPU encoder: ${backends.map((b) => b.toUpperCase()).join(", ")}` : "No GPU encoder found, so the CPU (x264) is used."}>
+          <select value={draft.encoder} onChange={(e) => set("encoder", e.target.value as Settings["encoder"])}>
+            <option value="auto">Automatic ({(backends[0] ?? "x264").toUpperCase()})</option>
+            {backends.map((b) => (
+              <option key={b} value={b}>{b.toUpperCase()}</option>
+            ))}
+            <option value="x264">CPU (x264)</option>
+          </select>
+        </Field>
+        <Field label="Codec" hint={draft.codec === "h264" ? "Plays everywhere: browsers, phones, video editors." : draft.codec === "av1" ? "Smallest files; needs a recent GPU (RTX 40 / RX 7000 / Arc)." : "Smaller files, but Windows may need the HEVC extension to play them."}>
+          <div className="seg">
+            {(["h264", "hevc", "av1"] as const).map((c) => (
+              <button key={c} className={draft.codec === c ? "on" : ""} disabled={activeBackend === "x264" && c !== "h264"} onClick={() => set("codec", c)}>
+                {c === "h264" ? "H.264" : c.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <Field
+          label="Replay buffer"
+          hint={
+            draft.bufferLocation === "memory"
+              ? `In RAM: nothing is written to your drive until you save a clip. Uses up to ≈ ${bufferMb(draft)} MB of memory.`
+              : "Small rolling files on your drive, constantly rewritten."
+          }
+        >
+          <Seg
+            value={draft.bufferLocation}
+            onChange={(v) => set("bufferLocation", v)}
+            options={[
+              { v: "disk", label: "Disk" },
+              { v: "memory", label: "Memory (RAM)" },
+            ]}
+          />
+        </Field>
+        <Field label="FFmpeg location" hint={status?.ffmpegVersion ? `Found: ${status.ffmpegVersion.replace(/^ffmpeg version /, "FFmpeg ")}` : "Leave empty to find it automatically."}>
+          <input className="grow" placeholder="Automatic" value={draft.ffmpegPath} onChange={(e) => set("ffmpegPath", e.target.value)} />
+        </Field>
+      </Advanced>
+    </>
+  );
+}
+
+/** Rough upper bound of the in-memory buffer: video + audio for the replay length plus margin. */
+function bufferMb(s: Settings): number {
+  const videoMbps = s.rateControl === "bitrate" ? s.bitrateMbps : { low: 10, medium: 18, high: 30, ultra: 50 }[s.quality];
+  const audioMbps = ((s.systemAudio ? 1 : 0) + (s.micEnabled ? 1 : 0)) * 0.2;
+  return Math.round(((videoMbps + audioMbps) * (s.replaySeconds + 6)) / 8 / 10) * 10;
+}
+
+// ---------------------------------------------------------------- Audio
+
+function AudioPage({ draft, set }: PageProps) {
+  const [mics, setMics] = useState<string[]>([]);
+  const [outputs, setOutputs] = useState<string[]>([]);
+  useEffect(() => {
+    api.listMics().then(setMics);
+    api.listOutputs().then(setOutputs);
+  }, []);
+
+  return (
+    <>
+      <PageHeader title="Audio" desc="What you hear in your clips: your game (and anything else your PC plays) and your microphone." />
+      <Section title="Game & system sound">
+        <Field label="Record game sound" hint="Everything your PC plays, including voice chat.">
+          <div className="row">
+            <Toggle value={draft.systemAudio} onChange={(v) => set("systemAudio", v)} />
+            <input type="range" min={0} max={2} step={0.05} value={draft.systemVolume} disabled={!draft.systemAudio} onChange={(e) => set("systemVolume", +e.target.value)} />
+            <span className="value">{Math.round(draft.systemVolume * 100)}%</span>
+          </div>
+        </Field>
+        {draft.systemAudio && (
+          <Field label="Record from" hint="Pick “All outputs” if your game and voice chat play through different devices.">
+            <select value={draft.systemAudioDevice} onChange={(e) => set("systemAudioDevice", e.target.value)}>
+              <option value="">Default output (follows Windows)</option>
+              <option value="*">All outputs</option>
+              {outputs.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </select>
+          </Field>
+        )}
+      </Section>
+
+      <Section title="Microphone">
+        <Field label="Record my microphone">
+          <div className="row">
+            <Toggle value={draft.micEnabled} onChange={(v) => set("micEnabled", v)} />
+            <input type="range" min={0} max={2} step={0.05} value={draft.micVolume} disabled={!draft.micEnabled} onChange={(e) => set("micVolume", +e.target.value)} />
+            <span className="value">{Math.round(draft.micVolume * 100)}%</span>
+          </div>
+        </Field>
+        {draft.micEnabled && (
+          <>
+            <Field label="Microphone">
+              <select value={draft.micDevice} onChange={(e) => set("micDevice", e.target.value)}>
+                <option value="">Windows default</option>
+                {mics.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Remove background noise" hint="AI noise removal: fans, keyboard, hum and room noise. Your voice stays.">
+              <Toggle value={draft.micNoiseSuppression} onChange={(v) => set("micNoiseSuppression", v)} />
+            </Field>
+            <Field label="Only record when I speak" hint="A noise gate: your mic stays silent until you're louder than the threshold. Set it with the test below.">
+              <div className="row">
+                <input type="range" min={-70} max={0} step={1} value={draft.micGateThresholdDb} disabled={!draft.micGate} onChange={(e) => set("micGateThresholdDb", +e.target.value)} />
+                <span className="value wide">{draft.micGateThresholdDb} dB</span>
+                <Toggle value={draft.micGate} onChange={(v) => set("micGate", v)} />
+              </div>
+            </Field>
+            <Field label="Cut low rumble" hint="Removes desk bumps, AC hum and breath pops (below 80 Hz).">
+              <Toggle value={draft.micHighPass} onChange={(v) => set("micHighPass", v)} />
+            </Field>
+            <div className="set-field block">
+              <MicTester device={draft.micDevice} params={micParamsOf(draft)} onThreshold={(db) => set("micGateThresholdDb", db)} />
+            </div>
+          </>
+        )}
+      </Section>
+
+      <Advanced>
+        <Field label="Separate audio tracks" hint="Clips always have one track with game + mic mixed (what most players use). Turn this on to also keep game and mic as their own tracks, for video editors.">
+          <Toggle value={draft.separateAudioTracks} onChange={(v) => set("separateAudioTracks", v)} />
+        </Field>
+      </Advanced>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Notifications & sound
+
+function NotificationsPage({ draft, saved, set, toasts }: PageProps) {
+  return (
+    <>
+      <PageHeader title="Notifications & sound" desc="How Klipno lets you know it's recording and that a clip was saved." />
+      <Section>
+        <Field label="Clip sound" hint="Plays the moment you press the hotkey. It's never recorded into the clip.">
+          <Toggle value={draft.playSoundOnSave} onChange={(v) => set("playSoundOnSave", v)} />
+        </Field>
+        {draft.playSoundOnSave && (
+          <>
+            <div className="set-field block">
+              <SoundPicker draft={draft} set={set} toasts={toasts} />
+            </div>
+            <Field label="Sound volume">
+              <div className="row">
+                <input type="range" min={0} max={1} step={0.05} value={draft.clipSoundVolume} onChange={(e) => set("clipSoundVolume", +e.target.value)} />
+                <span className="value">{Math.round(draft.clipSoundVolume * 100)}%</span>
+              </div>
+            </Field>
+          </>
+        )}
+        <Field label="On-screen notifications" hint="A small toast in the corner when recording starts and when you clip. It's hidden from your recordings.">
+          <div className="row">
+            <button className="btn ghost small" onClick={() => api.testOverlay()} disabled={!saved.showOverlay}>Preview</button>
+            <Toggle value={draft.showOverlay} onChange={(v) => set("showOverlay", v)} />
+          </div>
+        </Field>
+      </Section>
+    </>
+  );
+}
+
+const AUDIO_EXTS = ["mp3", "ogg", "oga", "opus", "wav", "flac", "m4a", "aac"];
+
+/** Built-in sounds plus the user's sound library: pick one, preview any, add or remove files. */
+function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "toasts">) {
+  const [files, setFiles] = useState<SoundFile[]>([]);
+  /** A picked file waiting in the trimmer. */
+  const [trimming, setTrimming] = useState<string | null>(null);
+  const refresh = () => api.listSounds().then(setFiles).catch(() => {});
+  useEffect(() => void refresh(), []);
+
+  const preview = (sound: ClipSound, path = "") =>
+    api.previewSound(sound, path, draft.clipSoundVolume).catch((e) => toasts.push({ kind: "error", title: "Couldn't play that sound", body: errText(e) }));
+  const pickFile = (path: string) => {
+    set("clipSound", "custom");
+    set("clipSoundPath", path);
+  };
+  const add = async () => {
+    const f = await open({ filters: [{ name: "Audio", extensions: AUDIO_EXTS }] });
+    if (typeof f !== "string") return;
+    await api.allowSoundPreview(f).catch(() => {});
+    setTrimming(f);
+  };
+  const importTrimmed = async (start: number, length: number) => {
+    const f = trimming!;
+    setTrimming(null);
+    try {
+      const added = await api.importSound(f, start, length);
+      await refresh();
+      pickFile(added.path);
+      preview("custom", added.path);
+    } catch (e) {
+      toasts.push({ kind: "error", title: "Couldn't add that sound", body: errText(e) });
+    }
+  };
+  const remove = async (path: string) => {
+    try {
+      await api.removeSound(path);
+      if (draft.clipSound === "custom" && draft.clipSoundPath === path) {
+        set("clipSound", "chime");
+        set("clipSoundPath", "");
+      }
+      refresh();
+    } catch (e) {
+      toasts.push({ kind: "error", title: "Couldn't remove that sound", body: errText(e) });
+    }
+  };
+
+  // A custom file chosen before the library existed still shows up, so it can be seen and changed.
+  const legacy = draft.clipSound === "custom" && draft.clipSoundPath && !files.some((f) => f.path === draft.clipSoundPath);
+  const rows = [
+    ...CLIP_SOUNDS.map((b) => ({ key: b.id, label: b.label, desc: b.desc, on: draft.clipSound === b.id, pick: () => set("clipSound", b.id), play: () => preview(b.id), remove: undefined as (() => void) | undefined })),
+    ...files.map((f) => ({ key: f.path, label: f.name, desc: "Your sound", on: draft.clipSound === "custom" && draft.clipSoundPath === f.path, pick: () => pickFile(f.path), play: () => preview("custom", f.path), remove: () => remove(f.path) })),
+    ...(legacy ? [{ key: "legacy", label: draft.clipSoundPath.split(/[\\/]/).pop()!, desc: "File outside the library", on: true, pick: () => {}, play: () => preview("custom", draft.clipSoundPath), remove: undefined }] : []),
+  ];
+
+  return (
+    <div className="sound-list" role="radiogroup" aria-label="Clip sound">
+      {rows.map((r) => (
+        <div key={r.key} className={`sound-row ${r.on ? "on" : ""}`}>
+          <button className="icon-btn" title={`Preview ${r.label}`} onClick={r.play}><Icon name="play" /></button>
+          <button className="sound-pick" role="radio" aria-checked={r.on} onClick={() => { r.pick(); r.play(); }}>
+            <strong>{r.label}</strong>
+            <small>{r.desc}</small>
+          </button>
+          {r.on && <Icon name="check" />}
+          {r.remove && <button className="icon-btn" title="Remove from library" onClick={r.remove}><Icon name="trash" /></button>}
+        </div>
+      ))}
+      <div className="sound-foot">
+        <span className="muted small">Add your own MP3, OGG, WAV, FLAC or M4A file, then pick the part to use (up to 10 seconds). Klipno keeps a copy.</span>
+        <div className="spacer" />
+        <button className="btn ghost" onClick={add}><Icon name="plus" /> Add sound file</button>
+      </div>
+      {trimming && <SoundTrimmer path={trimming} volume={draft.clipSoundVolume} onCancel={() => setTrimming(null)} onAdd={importTrimmed} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Games
+
+function GamesPage({ toasts }: { toasts: ToastApi }) {
+  const [games, setGames] = useState<Game[]>([]);
+  const refresh = () => api.listGames().then(setGames);
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 4000);
+    return () => clearInterval(t);
+  }, []);
+
+  const [picking, setPicking] = useState(false);
+  const addPath = async (path: string) => {
+    try {
+      const g = await api.addGame(path);
+      setPicking(false);
+      refresh();
+      toasts.push({ kind: "success", title: `Added ${g.name}`, body: "Klipno records it whenever it runs." });
+    } catch (e) {
+      toasts.push({ kind: "error", title: "Couldn't add game", body: errText(e) });
+    }
+  };
+  const browse = async () => {
+    const path = await open({ filters: [{ name: "Programs", extensions: ["exe"] }] });
+    if (typeof path === "string") addPath(path);
+  };
+  const add = () => setPicking(true);
+
+  return (
+    <>
+      <PageHeader title="Games" desc="Games are found automatically (Steam, Epic, Riot, GOG, EA, Xbox, or anything fullscreen). Switch off anything that isn't a game, or add one that was missed." />
+      <Section>
+        {games.length === 0 && (
+          <div className="set-field">
+            <span className="muted">No games yet. Launch one and it will show up here.</span>
+          </div>
+        )}
+        {games.map((g) => (
+          <div className="set-field game-row" key={g.exe}>
+            <div className="set-label">
+              <GameName game={g} onRenamed={refresh} />
+              <small title={g.path}>
+                {g.exe} · {g.manual ? "added by you" : g.lastSeen ? `last played ${new Date(g.lastSeen).toLocaleDateString()}` : "detected"}
+              </small>
+            </div>
+            <div className="set-control">
+              <div className="row">
+                <button className="icon-btn" title="Remove from list" onClick={() => api.removeGame(g.exe).then(refresh)}>
+                  <Icon name="trash" />
+                </button>
+                <Toggle value={g.enabled} onChange={(v) => api.updateGame(g.exe, { enabled: v }).then(refresh)} />
+              </div>
+            </div>
+          </div>
+        ))}
+        <div className="set-field">
+          <span className="muted small">A removed game is detected again the next time it runs. Switch it off to ignore it for good.</span>
+          <div className="spacer" />
+          <button className="btn ghost" onClick={add}><Icon name="plus" /> Add game</button>
+        </div>
+      </Section>
+      {picking && <AddGameDialog games={games} onPick={addPath} onBrowse={browse} onClose={() => setPicking(false)} />}
+    </>
+  );
+}
+
+/** The game's name; click to rename it (e.g. "aion2" -> "Aion 2"). Used for new clips' names and folders. */
+function GameName({ game, onRenamed }: { game: Game; onRenamed: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(game.name);
+  const commit = async () => {
+    setEditing(false);
+    const n = name.trim();
+    if (n && n !== game.name) await api.updateGame(game.exe, { name: n });
+    else setName(game.name);
+    onRenamed();
+  };
+  if (editing)
+    return (
+      <input
+        className="rename"
+        autoFocus
+        value={name}
+        maxLength={60}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setName(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            setName(game.name);
+            setEditing(false);
+          }
+        }}
+      />
+    );
+  return (
+    <button className="card-title game-name" title="Rename" onClick={() => { setName(game.name); setEditing(true); }}>
+      <span>{game.name}</span>
+      <Icon name="edit" size={13} />
+    </button>
+  );
+}
+
+/** "Add game": pick from what's running right now, with a file browser as the fallback. */
+function AddGameDialog({ games, onPick, onBrowse, onClose }: { games: Game[]; onPick: (path: string) => void; onBrowse: () => void; onClose: () => void }) {
+  const [apps, setApps] = useState<RunningApp[] | null>(null);
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const load = () => api.runningApps().then(setApps).catch(() => setApps([]));
+    load();
+    // A game launched while this is open shows up by itself.
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  const q = query.trim().toLowerCase();
+  const shown = (apps ?? []).filter((a) => !q || a.title.toLowerCase().includes(q) || a.exe.includes(q));
+  const added = new Set(games.map((g) => g.exe));
+
+  // Portal: the settings page's own styling would otherwise confine the "fixed" backdrop to it.
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal picker" role="dialog" aria-labelledby="addgame-title">
+        <div className="trimmer-head">
+          <div>
+            <h2 id="addgame-title">Add a game</h2>
+            <p className="muted small">Start the game, then pick it here. The list updates by itself.</p>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
+        </div>
+        <label className="search picker-search">
+          <Icon name="search" />
+          <input
+            autoFocus
+            placeholder="Search running apps"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && shown.length === 1 && !added.has(shown[0].exe) && onPick(shown[0].path)}
+          />
+        </label>
+        <div className="picker-list">
+          {apps === null && <div className="picker-empty"><span className="spinner" /> Looking for running apps…</div>}
+          {apps && shown.length === 0 && (
+            <div className="picker-empty">{q ? `Nothing running matches "${query.trim()}".` : "No apps with a window are running."}</div>
+          )}
+          {shown.map((a) => {
+            const has = added.has(a.exe);
+            return (
+              <button key={a.exe} className="picker-row" disabled={has} onClick={() => onPick(a.path)} title={a.path}>
+                <Icon name="gamepad" size={18} />
+                <span>
+                  <strong>{a.title}</strong>
+                  <small>{a.exe}</small>
+                </span>
+                {has ? <span className="picker-badge">Already added</span> : <span className="picker-add"><Icon name="plus" /> Add</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div className="modal-actions">
+          <span className="muted small">Game not running?</span>
+          <button className="btn ghost" onClick={onBrowse}><Icon name="folder" /> Browse for its .exe</button>
+          <div className="spacer" />
+          <button className="btn ghost" onClick={onClose}>Done</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+// ---------------------------------------------------------------- Storage
+
+function StoragePage({ draft, set }: PageProps) {
+  const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null);
+  useEffect(() => {
+    api.listClips().then((c) => setUsage({ count: c.length, bytes: c.reduce((s, x) => s + x.size, 0) }));
+  }, []);
+  const limitBytes = draft.storageLimitGb * 1024 ** 3;
+  const browse = async () => {
+    const dir = await open({ directory: true, defaultPath: draft.clipsDir });
+    if (typeof dir === "string") set("clipsDir", dir);
+  };
+
+  return (
+    <>
+      <PageHeader title="Storage" desc="Where clips are saved, and how much space they're allowed to use." />
+      {usage && (
+        <div className="usage-card">
+          <div>
+            <strong>{fmtSize(usage.bytes)}</strong>
+            <span className="muted"> used by {usage.count} clip{usage.count === 1 ? "" : "s"}</span>
+            {draft.storageLimitGb > 0 && <span className="muted"> of {draft.storageLimitGb} GB</span>}
+          </div>
+          {draft.storageLimitGb > 0 && (
+            <div className="usage-bar">
+              <div style={{ width: `${Math.min(100, (usage.bytes / limitBytes) * 100)}%` }} />
+            </div>
+          )}
+        </div>
+      )}
+      <Section>
+        <Field label="Save clips to">
+          <div className="row">
+            <input className="grow" value={draft.clipsDir} onChange={(e) => set("clipsDir", e.target.value)} />
+            <button className="btn ghost" onClick={browse}><Icon name="folder" /> Browse</button>
+            <button className="icon-btn" title="Open folder" onClick={() => api.openClipsFolder()}><Icon name="export" /></button>
+          </div>
+        </Field>
+        <Field label="Sort clips into game folders" hint="Each clip goes in a folder named after the game.">
+          <Toggle value={draft.organizeByApp} onChange={(v) => set("organizeByApp", v)} />
+        </Field>
+      </Section>
+      <Section title="Automatic cleanup" desc="Off unless you set a limit. Old clips go to the Recycle Bin, so you can still restore them.">
+        <Field label="Keep clips under">
+          <div className="row">
+            <input
+              className="num"
+              type="number"
+              min={0}
+              step={5}
+              value={draft.storageLimitGb || ""}
+              placeholder="No limit"
+              onChange={(e) => set("storageLimitGb", Math.max(0, +e.target.value || 0))}
+            />
+            <span className="unit">GB (oldest clips are removed first)</span>
+          </div>
+        </Field>
+        <Field label="Remove clips older than">
+          <select value={draft.maxClipAgeDays} onChange={(e) => set("maxClipAgeDays", +e.target.value)}>
+            <option value={0}>Never</option>
+            <option value={7}>1 week</option>
+            <option value={30}>1 month</option>
+            <option value={90}>3 months</option>
+            <option value={365}>1 year</option>
+          </select>
+        </Field>
+      </Section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- About
+
+function AboutPage({ status }: { status: Status | null }) {
+  const [version, setVersion] = useState("");
+  useEffect(() => void getVersion().then(setVersion), []);
+  const ffmpeg = useMemo(() => status?.ffmpegVersion?.match(/ffmpeg version (\S+)/)?.[1], [status?.ffmpegVersion]);
+  const [notes, setNotes] = useState(false);
+  return (
+    <>
+      <PageHeader title="About" />
+      <div className="about-card">
+        <img src={logo} alt="" className="about-logo" />
+        <div>
+          <h2>Klipno {version && <span className="version">v{version}</span>}</h2>
+          <p className="muted">Lightweight, private game clipping. No accounts, no uploads.</p>
+        </div>
+      </div>
+      <Section>
+        <Field label="Version">
+          <span className="mono">{version || "…"}</span>
+        </Field>
+        <Field label="What's new" hint="Patch notes for every version.">
+          <button className="btn ghost" onClick={() => setNotes(true)}><Icon name="info" /> Patch notes</button>
+        </Field>
+        <Field label="FFmpeg">
+          <span className="mono">{ffmpeg ?? "not found"}</span>
+        </Field>
+        <Field label="Video encoder">
+          <span className="mono">{status?.backends?.length ? status.backends.map((b) => b.toUpperCase()).join(", ") : "CPU (x264)"}</span>
+        </Field>
+        <Field label="Logs" hint="If something goes wrong, the log file shows what happened.">
+          <button className="btn ghost" onClick={() => api.openLogsFolder()}><Icon name="folder" /> Open logs folder</button>
+        </Field>
+      </Section>
+      {notes && <PatchNotes onClose={() => setNotes(false)} />}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- building blocks
+
+function PageHeader({ title, desc }: { title: string; desc?: string }) {
+  return (
+    <div className="page-header">
+      <h2>{title}</h2>
+      {desc && <p className="muted">{desc}</p>}
+    </div>
+  );
+}
+
+function Section({ title, desc, children }: { title?: string; desc?: string; children: React.ReactNode }) {
+  return (
+    <section className="set-section">
+      {title && <h3>{title}</h3>}
+      {desc && <p className="muted small">{desc}</p>}
+      <div className="set-fields">{children}</div>
+    </section>
+  );
+}
+
+function Advanced({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="set-section">
+      <button className="advanced-toggle" onClick={() => setOpen(!open)}>
+        <Icon name="chevronDown" /> {open ? "Hide advanced" : "Advanced"}
+      </button>
+      {open && <div className="set-fields">{children}</div>}
+    </section>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="set-field">
+      <div className="set-label">
+        <span>{label}</span>
+        {hint && <small>{hint}</small>}
+      </div>
+      <div className="set-control">{children}</div>
+    </div>
+  );
+}
+
+export function Seg<V extends string | number>({ value, options, onChange }: { value: V; options: { v: V; label: string }[]; onChange: (v: V) => void }) {
+  return (
+    <div className="seg">
+      {options.map((o) => (
+        <button key={String(o.v)} className={value === o.v ? "on" : ""} onClick={() => onChange(o.v)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Toggle({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
+  return <button role="switch" aria-checked={value} className={`toggle ${value ? "on" : ""}`} onClick={() => onChange(!value)}><span /></button>;
+}
+
+const MOD_CODES = new Set(["ControlLeft", "ControlRight", "AltLeft", "AltRight", "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight"]);
+
+export function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [listening, setListening] = useState(false);
+  return (
+    <button
+      className={`hotkey ${listening ? "listening" : ""}`}
+      onClick={() => setListening(true)}
+      onBlur={() => setListening(false)}
+      onKeyDown={(e) => {
+        if (!listening) return;
+        e.preventDefault();
+        if (e.code === "Escape") return setListening(false);
+        if (MOD_CODES.has(e.code)) return;
+        const parts = [];
+        if (e.ctrlKey) parts.push("Ctrl");
+        if (e.altKey) parts.push("Alt");
+        if (e.shiftKey) parts.push("Shift");
+        if (e.metaKey) parts.push("Super");
+        parts.push(e.code);
+        onChange(parts.join("+"));
+        setListening(false);
+      }}
+    >
+      {listening ? "Press keys…" : prettyHotkey(value).split("+").join(" + ") || "Not set"}
+    </button>
+  );
+}
