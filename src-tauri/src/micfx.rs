@@ -217,11 +217,13 @@ impl MicProcessor {
         } else {
             self.open = true;
         }
-        self.meter.gate_open.store(self.open, Ordering::Relaxed);
+        // Push-to-talk / toggle binds close the mic through the same click-free ramp.
+        let open = self.open && crate::micbind::MIC_OPEN.load(Ordering::Relaxed);
+        self.meter.gate_open.store(open, Ordering::Relaxed);
 
         // Fast attack (~2 ms) so word onsets aren't clipped; smooth release (~60 ms) so the
         // gate never clicks.
-        let target = if self.open { 1.0 } else { 0.0 };
+        let target = if open { 1.0 } else { 0.0 };
         let attack = 1.0 / (0.002 * SR);
         let release = 1.0 - (-1.0 / (0.060 * SR)).exp();
         for s in self.frame.iter_mut() {

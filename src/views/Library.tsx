@@ -3,6 +3,7 @@ import { api, cachedClipMeta, Clip, ClipMeta, clipTitle, errText, metaCache, met
 import { Icon } from "../components/Icon";
 import Player from "./Player";
 import { useConfirm } from "../components/Confirm";
+import { ImportClips } from "../components/ImportClips";
 import type { ToastApi } from "../components/Toasts";
 
 interface Props {
@@ -39,6 +40,7 @@ function loadFilters(): Filters {
 }
 
 export default function Library({ version, status, initialOpen, onEdit, onMontage, toasts }: Props) {
+  const [importing, setImporting] = useState(false);
   const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   const confirm = useConfirm();
   const [clips, setClips] = useState<Clip[] | null>(null);
@@ -189,6 +191,7 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
 
   return (
     <div className={`library ${selecting ? "selecting" : ""}`}>
+      {importing && <ImportClips onClose={() => setImporting(false)} toasts={toasts} />}
       <div className="lib-head">
         <div>
           <h1>Library</h1>
@@ -215,6 +218,9 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
         </label>
         <button className="btn ghost" onClick={selecting ? clear : selectAll} disabled={!visible.length}>
           <Icon name={selecting ? "x" : "checked"} /> {selecting ? "Cancel" : "Select"}
+        </button>
+        <button className="btn ghost" onClick={() => setImporting(true)} title="Bring in clips from Medal, OBS, NVIDIA or any folder">
+          <Icon name="download" /> Import
         </button>
         <button className="btn ghost" onClick={() => api.openClipsFolder()}>
           <Icon name="folder" /> Open folder
@@ -345,7 +351,7 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
           title={selected.size < 2 ? "Select at least two clips" : "Edit the selected clips into a montage with music"}
           onClick={() => onMontage(visible.filter((c) => selected.has(c.path)).sort((a, b) => a.modified - b.modified).map((c) => c.path))}
         >
-          <Icon name="wand" /> Make montage
+          <Icon name="wand" /> Auto-edit
         </button>
         <button className="btn danger-outline small" onClick={deleteSelected}>
           <Icon name="trash" /> Delete
@@ -437,6 +443,8 @@ function ClipCard({ clip, selected, preview, onClick, onToggle, onEdit, onChange
 
   const doDelete = async () => {
     setMenu(false);
+    // The hover preview plays the file; Windows won't move a file to the Recycle Bin while it's open.
+    setHover(false);
     const ok = await confirm({
       title: "Delete this clip?",
       body: `"${clip.name}" will be moved to the Recycle Bin.`,

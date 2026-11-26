@@ -4,7 +4,9 @@ mod audio;
 mod clips;
 mod editor;
 mod ffmpeg;
+mod fonts;
 mod games;
+mod micbind;
 mod micfx;
 mod montage;
 mod mictest;
@@ -12,6 +14,7 @@ mod recorder;
 mod ring;
 mod settings;
 mod sounds;
+mod updates;
 mod winutil;
 
 use games::GameList;
@@ -731,7 +734,7 @@ fn remove_sound(app: AppHandle, path: PathBuf) -> CmdResult<()> {
     if path.parent() != Some(sounds_dir(&app)?.as_path()) {
         return Err("That sound isn't in Klipno's sound library".into());
     }
-    trash::delete(&path).map_err(err)
+    recycle(&[path])
 }
 
 /// All clips, with favorites marked.
@@ -886,10 +889,10 @@ async fn import_media(app: AppHandle, paths: Vec<PathBuf>) -> CmdResult<()> {
 
 #[tauri::command]
 fn remove_media(app: AppHandle, path: PathBuf) -> CmdResult<()> {
-    if path.parent() != Some(media_dir(&app)?.as_path()) {
+    if !path.starts_with(media_dir(&app)?) {
         return Err("That file isn't in Klipno's media library".into());
     }
-    trash::delete(&path).map_err(err)
+    recycle(&[path])
 }
 
 /// Adds a song to the montage music library after checking FFmpeg can read its audio.
@@ -915,10 +918,27 @@ async fn import_music(app: AppHandle, path: PathBuf) -> CmdResult<()> {
 #[tauri::command]
 fn remove_music(app: AppHandle, path: PathBuf) -> CmdResult<()> {
     // Only ever delete our own copies.
-    if path.parent() != Some(music_dir(&app)?.as_path()) {
+    if !path.starts_with(music_dir(&app)?) {
         return Err("That song isn't in Klipno's music library".into());
     }
-    trash::delete(&path).map_err(err)
+    recycle(&[path])
+}
+
+/// Deletes a sound from one of the user's sound folders (to the Recycle Bin). Only files inside
+/// a folder they added; the editor asks first.
+#[tauri::command]
+fn delete_sound_file(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    let folders = state(&app).settings.lock().unwrap().sound_folders.clone();
+    if !folders.iter().any(|f| path.starts_with(f)) || !has_ext(&path, &AUDIO_EXTS) {
+        return Err("That file isn't in one of your sound folders".into());
+    }
+    recycle(&[path])
+}
+
+/// Which of these files still exist (the editor marks the rest as missing).
+#[tauri::command]
+fn files_exist(paths: Vec<PathBuf>) -> Vec<bool> {
+    paths.iter().map(|p| p.is_file()).collect()
 }
 
 #[derive(Clone, Serialize)]
@@ -955,7 +975,7 @@ fn progress_emitter(app: &AppHandle) -> impl Fn(f64, &str) + Send + 'static {
 
 /// Builds an edit project: the best moment of each clip, cut on the music's beat.
 #[tauri::command]
-async fn auto_montage(app: AppHandle, request: montage::AutoRequest) -> CmdResult<montage::Project> {
+async fn auto_montage(app: AppHandle, request: montage::AutoRequest) -> CmdResult<montage::Sequence> {
     let t = tools(&app)?;
     let music = resolve_music(&app, &request.music)?;
     let progress = progress_emitter(&app);
@@ -964,23 +984,159 @@ async fn auto_montage(app: AppHandle, request: montage::AutoRequest) -> CmdResul
 
 /// Renders an edit project into the clips folder's "Montages" folder.
 #[tauri::command]
-async fn export_project(app: AppHandle, project: montage::Project, name: String) -> CmdResult<PathBuf> {
-    if let Some(missing) = project.items.iter().map(|it| &it.clip).chain(project.audio.iter().map(|a| &a.file)).find(|p| !p.is_file()) {
+async fn export_project(app: AppHandle, project: montage::Project, name: String, options: Option<montage::ExportOptions>) -> CmdResult<PathBuf> {
+    if let Some(missing) = project.video.iter().filter(|v| v.text.is_none()).chain(&project.audio).map(|a| &a.file).find(|p| !p.is_file()) {
         return Err(format!("Something on the timeline no longer exists: {}", missing.display()));
     }
     let t = tools(&app)?;
     let s = state(&app).settings.lock().unwrap().clone();
     let backend = ffmpeg::resolve_backend(&s.encoder, &t);
-    let codec = if s.codec == "av1" || s.codec == "hevc" { s.codec.clone() } else { "h264".into() };
+    let options = options.unwrap_or_default();
+    // The export dialog's codec wins over the recording codec from Settings.
+    let pick = if options.codec.is_empty() { s.codec.clone() } else { options.codec.clone() };
+    let codec = if pick == "av1" || pick == "hevc" { pick } else { "h264".into() };
     let dir = s.clips_dir.join("Montages");
     std::fs::create_dir_all(&dir).map_err(err)?;
     let stem = clips::sanitize_name(&name);
     let out = clips::unique_path(&dir, if stem.is_empty() { "Edit" } else { &stem }, "mp4");
     let out2 = out.clone();
     let progress = progress_emitter(&app);
-    tauri::async_runtime::spawn_blocking(move || montage::render(&t, &backend, &codec, &project, &out2, progress)).await.map_err(err)?.map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || montage::render_with(&t, &backend, &codec, &project, &out2, &options, progress)).await.map_err(err)?.map_err(err)?;
     let _ = app.emit("library-changed", ());
     Ok(out)
+}
+
+/// Saved edits live next to the settings, one JSON file each.
+fn projects_dir(app: &AppHandle) -> PathBuf {
+    state(app).settings_path.parent().map(|d| d.join("projects")).unwrap_or_else(|| PathBuf::from("projects"))
+}
+
+/// A saved edit's file, from its name (only characters safe in a file name; never a path).
+fn project_file(app: &AppHandle, name: &str) -> CmdResult<PathBuf> {
+    let clean = clips::sanitize_name(name);
+    if clean.is_empty() {
+        return Err("Give the edit a name first".into());
+    }
+    Ok(projects_dir(app).join(format!("{clean}.klipedit")))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedProject {
+    name: String,
+    /// Milliseconds since the Unix epoch.
+    modified: u64,
+}
+
+#[tauri::command]
+fn list_projects(app: AppHandle) -> Vec<SavedProject> {
+    let mut out: Vec<SavedProject> = std::fs::read_dir(projects_dir(&app))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "klipedit"))
+        .map(|e| SavedProject {
+            name: e.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            modified: e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64),
+        })
+        .collect();
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
+/// Saves an edit (written to a temp file first, so a crash never leaves half a project).
+/// Returns the name it was saved under.
+#[tauri::command]
+fn save_project(app: AppHandle, name: String, data: String) -> CmdResult<String> {
+    let path = project_file(&app, &name)?;
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(err)?;
+    let tmp = path.with_extension("klipedit.tmp");
+    std::fs::write(&tmp, data).map_err(err)?;
+    std::fs::rename(&tmp, &path).map_err(err)?;
+    Ok(path.file_stem().unwrap().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn load_project(app: AppHandle, name: String) -> CmdResult<String> {
+    std::fs::read_to_string(project_file(&app, &name)?).map_err(|e| format!("Couldn't open {name}: {e}"))
+}
+
+/// Deletes a saved edit (to the Recycle Bin).
+#[tauri::command]
+fn delete_project(app: AppHandle, name: String) -> CmdResult<()> {
+    recycle(&[project_file(&app, &name)?])
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportScan {
+    count: usize,
+    bytes: u64,
+    folders: Vec<String>,
+}
+
+/// What importing `source` would bring in (nothing is changed).
+#[tauri::command]
+async fn import_scan(app: AppHandle, source: PathBuf) -> CmdResult<ImportScan> {
+    let lib = state(&app).settings.lock().unwrap().clips_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let plan = clips::import_plan(&source, &lib);
+        let mut folders: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
+        folders.sort();
+        folders.dedup();
+        ImportScan { count: plan.len(), bytes: plan.iter().map(|p| p.2).sum(), folders }
+    })
+    .await
+    .map_err(err)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportResult {
+    imported: usize,
+    failed: Vec<String>,
+}
+
+/// Moves or copies another app's clips into the library. Progress: "import-progress" [done, total].
+#[tauri::command]
+async fn import_clips(app: AppHandle, source: PathBuf, copy: bool) -> CmdResult<ImportResult> {
+    let lib = state(&app).settings.lock().unwrap().clips_dir.clone();
+    let app2 = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let plan = clips::import_plan(&source, &lib);
+        let mut res = ImportResult { imported: 0, failed: Vec::new() };
+        for (k, (file, folder, _)) in plan.iter().enumerate() {
+            let _ = app2.emit("import-progress", (k, plan.len()));
+            match clips::import_one(file, &lib, folder, copy) {
+                Ok(_) => res.imported += 1,
+                Err(e) => res.failed.push(format!("{}: {e}", file.display())),
+            }
+        }
+        klog!("[import] {} from {} ({} failed)", res.imported, source.display(), res.failed.len());
+        res
+    })
+    .await
+    .map_err(err)?;
+    let _ = app.emit("library-changed", ());
+    Ok(res)
+}
+
+/// Where other clipping apps keep clips by default, for the ones that exist on this PC.
+#[tauri::command]
+fn import_sources() -> Vec<(String, PathBuf)> {
+    let videos = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Videos");
+    [
+        ("Medal", videos.join("Medal")),
+        ("Medal", PathBuf::from(r"C:\Medal")),
+        ("Outplayed", videos.join("Overwolf").join("Outplayed")),
+        ("AMD ReLive", videos.join("Radeon ReLive")),
+        ("Xbox Game Bar", videos.join("Captures")),
+        ("OBS / NVIDIA (Videos folder)", videos.clone()),
+    ]
+    .into_iter()
+    .filter(|(_, p)| p.is_dir())
+    .map(|(l, p)| (l.to_string(), p))
+    .collect()
 }
 
 #[tauri::command]
@@ -990,11 +1146,72 @@ async fn clip_meta(app: AppHandle, path: PathBuf) -> CmdResult<clips::ClipMeta> 
     tauri::async_runtime::spawn_blocking(move || clips::meta(&t, &cache, &path)).await.map_err(err)?.map_err(err)
 }
 
+/// Is there a newer Klipno on GitHub?
+#[tauri::command]
+async fn check_update(app: AppHandle) -> CmdResult<updates::Update> {
+    let current = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || updates::check(&current)).await.map_err(err)?.map_err(err)
+}
+
+/// Downloads and checks the new version, starts its installer (which updates Klipno and opens
+/// it again), and closes Klipno.
+#[tauri::command]
+async fn install_update(app: AppHandle, setup_url: String, checksum_url: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || updates::install(&setup_url, &checksum_url)).await.map_err(err)?.map_err(err)?;
+    klog!("[update] installer started; closing");
+    app.exit(0);
+    Ok(())
+}
+
+/// Installed fonts for text clips.
+#[tauri::command]
+async fn list_fonts() -> Vec<fonts::FontFile> {
+    tauri::async_runtime::spawn_blocking(fonts::list).await.unwrap_or_default()
+}
+
+/// Audio levels for the editor's meters (see `clips::audio_peaks`).
+#[tauri::command]
+async fn audio_peaks(app: AppHandle, path: PathBuf) -> CmdResult<Vec<f32>> {
+    let t = tools(&app)?;
+    let cache = state(&app).cache_dir.join("thumbs");
+    tauri::async_runtime::spawn_blocking(move || clips::audio_peaks(&t, &cache, &path)).await.map_err(err)?.map_err(err)
+}
+
 #[tauri::command]
 async fn timeline_assets(app: AppHandle, path: PathBuf) -> CmdResult<clips::TimelineAssets> {
     let t = tools(&app)?;
     let cache = state(&app).cache_dir.join("thumbs");
     tauri::async_runtime::spawn_blocking(move || clips::timeline_assets(&t, &cache, &path)).await.map_err(err)?.map_err(err)
+}
+
+/// Moves files to the Recycle Bin and makes sure they're gone. Windows silently skips a file
+/// another program still has open (a video playing in a preview, a player, an editor), and the
+/// Recycle Bin call can report success anyway; so it checks, retries briefly (a preview may just
+/// be letting go), and otherwise says which files are still open.
+fn recycle(paths: &[PathBuf]) -> CmdResult<()> {
+    for attempt in 0..4 {
+        let left: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        if attempt == 3 {
+            let names: Vec<String> = left.iter().take(3).map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+            return Err(format!(
+                "{} {} still open in another program (or playing somewhere), so Windows won't move {} to the Recycle Bin. Close {} and try again: {}",
+                left.len(),
+                if left.len() == 1 { "file is" } else { "files are" },
+                if left.len() == 1 { "it" } else { "them" },
+                if left.len() == 1 { "it" } else { "them" },
+                names.join(", ")
+            ));
+        }
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        // An error here is usually the same lock; the check above decides.
+        let _ = trash::delete_all(&left);
+    }
+    Ok(())
 }
 
 /// Moves clips to the Recycle Bin.
@@ -1003,7 +1220,7 @@ async fn delete_clips(paths: Vec<PathBuf>) -> CmdResult<()> {
     if paths.is_empty() {
         return Ok(());
     }
-    trash::delete_all(&paths).map_err(err)
+    tauri::async_runtime::spawn_blocking(move || recycle(&paths)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -1151,33 +1368,40 @@ async fn mic_test_stop(app: AppHandle) {
     }
 }
 
-#[derive(Serialize)]
-struct MicSample {
-    original: PathBuf,
-    processed: PathBuf,
+
+/// Starts recording a test take (any length, up to 5 minutes).
+#[tauri::command]
+fn mic_test_record_start(app: AppHandle) -> CmdResult<()> {
+    let st = state(&app);
+    let test = st.mic_test.lock().unwrap();
+    test.as_ref().ok_or("Start the microphone test first")?.capture_handle().start();
+    Ok(())
 }
 
-/// Records a few seconds through the test chain and writes original + processed WAVs.
+/// Stops the test take; returns its length in seconds.
 #[tauri::command]
-async fn mic_test_record(app: AppHandle, seconds: f32) -> CmdResult<MicSample> {
+fn mic_test_record_stop(app: AppHandle) -> CmdResult<f32> {
     let st = state(&app);
-    let handle = st.mic_test.lock().unwrap().as_ref().map(|t| t.capture_handle()).ok_or("Start the microphone test first")?;
-    let dir = st.cache_dir.join("mictest");
-    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<MicSample> {
-        let (raw, processed) = handle.record(seconds.clamp(1.0, 15.0))?;
+    let test = st.mic_test.lock().unwrap();
+    test.as_ref().ok_or("The microphone test isn't running")?.capture_handle().stop().map_err(err)
+}
+
+/// The last take through the processing chain with these settings, as a WAV to play.
+#[tauri::command]
+async fn mic_test_render(app: AppHandle, params: micfx::MicParams) -> CmdResult<PathBuf> {
+    let dir = state(&app).cache_dir.join("mictest");
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<PathBuf> {
+        let samples = mictest::render(params)?;
         std::fs::create_dir_all(&dir)?;
-        // Old takes are removed; unique names keep the webview from replaying a cached file.
+        // Old renders are removed; unique names keep the webview from replaying a cached file.
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        let stamp = chrono::Local::now().format("%H%M%S%3f");
-        let original = dir.join(format!("original_{stamp}.wav"));
-        let processed_path = dir.join(format!("processed_{stamp}.wav"));
-        mictest::write_wav(&original, &raw)?;
-        mictest::write_wav(&processed_path, &processed)?;
-        Ok(MicSample { original, processed: processed_path })
+        let out = dir.join(format!("take_{}.wav", chrono::Local::now().format("%H%M%S%3f")));
+        mictest::write_wav(&out, &samples)?;
+        Ok(out)
     })
     .await
     .map_err(err)?
@@ -1313,6 +1537,7 @@ pub fn run() {
             }
             build_tray(&handle)?;
             create_overlay(&handle)?;
+            micbind::spawn(handle.clone());
             sounds::warm_up();
             remove_old_music_cache(&handle);
 
@@ -1352,6 +1577,19 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            list_projects,
+            audio_peaks,
+            list_fonts,
+            check_update,
+            install_update,
+            delete_sound_file,
+            files_exist,
+            save_project,
+            load_project,
+            delete_project,
+            import_scan,
+            import_clips,
+            import_sources,
             get_settings,
             save_settings,
             set_capture_mode,
@@ -1393,7 +1631,9 @@ pub fn run() {
             mic_test_start,
             mic_test_update,
             mic_test_stop,
-            mic_test_record,
+            mic_test_record_start,
+            mic_test_record_stop,
+            mic_test_render,
             preview_sound,
             open_logs_folder,
             list_outputs,
@@ -1408,4 +1648,33 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod recycle_tests {
+    use super::recycle;
+
+    /// A file another program holds open (no sharing, like a playing video) isn't silently
+    /// "deleted": `recycle` reports it; once it's closed, it goes. Moves two tiny temp files to
+    /// the real Recycle Bin, so it's not run by default.
+    /// Run with: cargo test recycle_probe -- --ignored
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn recycle_probe() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("klipno_recycle_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (locked, free) = (dir.join("locked.mp4"), dir.join("free.mp4"));
+        std::fs::write(&locked, b"x").unwrap();
+        std::fs::write(&free, b"y").unwrap();
+        let handle = std::fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
+        let e = recycle(&[locked.clone(), free.clone()]).unwrap_err();
+        assert!(e.contains("locked.mp4") && e.contains("still open"), "{e}");
+        assert!(!free.exists(), "the other file still went");
+        drop(handle);
+        recycle(&[locked.clone()]).unwrap();
+        assert!(!locked.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

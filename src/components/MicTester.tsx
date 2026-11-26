@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, errText, fileUrl, MicLevels, MicParams } from "../lib/api";
+import { api, errText, fileUrl, fmtTime, MicLevels, MicParams } from "../lib/api";
 import { Icon } from "./Icon";
 
 const MIN_DB = -70;
 const pct = (db: number) => `${Math.max(0, Math.min(1, (db - MIN_DB) / -MIN_DB)) * 100}%`;
-const SAMPLE_SECS = 5;
+/** The longest test take (the backend stops keeping audio after this). */
+const MAX_SECS = 300;
 
 interface Props {
   device: string;
@@ -14,16 +15,25 @@ interface Props {
 }
 
 /**
- * Live mic meter + A/B sample recorder. Uses the exact processing chain the recorder uses,
- * with the (possibly unsaved) settings on screen, so what you hear here is what clips get.
+ * Live mic meter, plus a test recording of any length. Playing it runs the recording through
+ * the exact chain the recorder uses, with the settings on screen right now (even unsaved), so
+ * you can change them and play the same take again to hear the difference.
  */
 export function MicTester({ device, params, onThreshold }: Props) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<MicLevels | null>(null);
   const [peak, setPeak] = useState(MIN_DB);
+  /** Seconds recorded so far, while recording. */
   const [recording, setRecording] = useState<number | null>(null);
-  const [sample, setSample] = useState<{ original: string; processed: string } | null>(null);
+  /** The last take's length. */
+  const [take, setTake] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  /** The settings the playing audio was made with (to say when they've changed since). */
+  const [heard, setHeard] = useState<string | null>(null);
+  const player = useRef<HTMLAudioElement>(null);
+  const timer = useRef(0);
   const meterRef = useRef<HTMLDivElement>(null);
   const draggingThreshold = useRef(false);
 
@@ -71,17 +81,49 @@ export function MicTester({ device, params, onThreshold }: Props) {
     setPeak(MIN_DB);
   };
 
+  const stopPlaying = () => {
+    player.current?.pause();
+    setPlaying(false);
+  };
   const record = async () => {
-    setSample(null);
-    setRecording(SAMPLE_SECS);
-    const t = window.setInterval(() => setRecording((r) => (r && r > 1 ? r - 1 : r)), 1000);
+    stopPlaying();
+    setError(null);
     try {
-      setSample(await api.micTestRecord(SAMPLE_SECS));
+      await api.micTestRecordStart();
+      const t0 = performance.now();
+      setRecording(0);
+      timer.current = window.setInterval(() => {
+        const s = (performance.now() - t0) / 1000;
+        setRecording(s);
+        if (s >= MAX_SECS) stopRecording();
+      }, 200);
     } catch (e) {
       setError(errText(e));
-    } finally {
-      window.clearInterval(t);
-      setRecording(null);
+    }
+  };
+  const stopRecording = async () => {
+    window.clearInterval(timer.current);
+    setRecording(null);
+    try {
+      setTake(await api.micTestRecordStop());
+      setHeard(null);
+    } catch (e) {
+      setError(errText(e));
+    }
+  };
+  useEffect(() => () => window.clearInterval(timer.current), []);
+  /** Plays the take with the settings on screen now. */
+  const play = async () => {
+    if (playing) return stopPlaying();
+    try {
+      const file = await api.micTestRender(params);
+      const a = player.current!;
+      a.src = fileUrl(file);
+      await a.play();
+      setPlaying(true);
+      setHeard(paramsKey);
+    } catch (e) {
+      setError(errText(e));
     }
   };
 
@@ -156,21 +198,29 @@ export function MicTester({ device, params, onThreshold }: Props) {
           </div>
 
           <div className="mictest-sample">
-            <button className="btn ghost" onClick={record} disabled={recording !== null}>
-              <span className={`rec-dot ${recording !== null ? "on" : ""}`} />
-              {recording !== null ? `Recording… ${recording}s` : `Record a ${SAMPLE_SECS}s sample`}
-            </button>
-            {sample && (
-              <div className="ab">
-                <label>
-                  <span>Original</span>
-                  <audio controls src={fileUrl(sample.original)} />
-                </label>
-                <label>
-                  <span>Processed</span>
-                  <audio controls autoPlay src={fileUrl(sample.processed)} />
-                </label>
+            <audio ref={player} onEnded={() => setPlaying(false)} onTimeUpdate={(e) => setProgress(e.currentTarget.duration ? e.currentTarget.currentTime / e.currentTarget.duration : 0)} />
+            {recording !== null ? (
+              <button className="btn danger-outline" onClick={stopRecording}>
+                <span className="rec-dot on" /> Stop recording · {fmtTime(recording)}
+              </button>
+            ) : (
+              <button className="btn ghost" onClick={record} title="Record as long as you like (up to 5 minutes), then play it back with your settings">
+                <span className="rec-dot" /> {take ? "Record again" : "Record a test"}
+              </button>
+            )}
+            {take !== null && recording === null && (
+              <div className="take">
+                <button className="btn primary small" onClick={play}>
+                  <Icon name={playing ? "pause" : "play"} size={14} /> {playing ? "Stop" : "Play it back"}
+                </button>
+                <div className="take-bar"><i style={{ width: `${(playing ? progress : 0) * 100}%` }} /></div>
+                <span className="muted small">{fmtTime(take)}</span>
               </div>
+            )}
+            {take !== null && recording === null && (
+              <small className="muted">
+                {heard && heard !== paramsKey ? "Settings changed: play it again to hear the difference." : "You hear it the way your clips will sound. Change the settings above and play the same take again to compare."}
+              </small>
             )}
           </div>
         </>

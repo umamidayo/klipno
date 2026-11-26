@@ -278,6 +278,12 @@
         $("go").textContent = i.installedVersion && i.installedVersion !== i.version ? "Update" : "Reinstall";
       }
       $("runningNote").hidden = !i.running;
+      if (i.update && i.installedDir) {
+        // From Klipno's "Install update": same place, keep the shortcuts as they are, then reopen it.
+        $("desktop").setAttribute("aria-checked", "false");
+        $("startMenu").setAttribute("aria-checked", "false");
+        return runInstall().then(() => installedTo && setTimeout(() => invoke("launch", { dir: installedTo }), 1200));
+      }
       show("install");
     })
     .catch(fail);

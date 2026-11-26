@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, Clip, errText, prettyHotkey, Settings, Status } from "./lib/api";
 import Library from "./views/Library";
@@ -6,7 +6,8 @@ import Editor from "./views/Editor";
 import SettingsView from "./views/Settings";
 import Welcome from "./views/Welcome";
 import Home from "./views/Home";
-import Studio from "./views/Studio";
+// The editor is the biggest part of the app: it loads the first time the Edit tab opens.
+const Studio = lazy(() => import("./views/Studio"));
 import { Toasts, useToasts } from "./components/Toasts";
 import { Icon } from "./components/Icon";
 import { WindowControls } from "./components/TitleBar";
@@ -16,7 +17,7 @@ import logo from "./assets/klipno.svg";
 
 type View =
   | { name: "home" }
-  /** `auto`: open Auto montage with these clips. */
+  /** `auto`: open Auto-edit with these clips. */
   | { name: "edit"; auto?: string[] }
   /** `open`: clip to show in the viewer over the library. */
   | { name: "library"; open?: string }
@@ -69,6 +70,28 @@ export default function App() {
     ];
     return () => un.forEach((p) => p.then((f) => f()));
   }, []);
+
+  // Once per launch, after onboarding: quietly look for a newer Klipno and offer it.
+  const checkedUpdate = useRef(false);
+  useEffect(() => {
+    if (checkedUpdate.current || !settings || onboarding || !settings.autoUpdateCheck) return;
+    checkedUpdate.current = true;
+    api
+      .checkUpdate()
+      .then((u) => {
+        if (!u.available) return;
+        toastRef.current.push({
+          kind: "info",
+          title: `Klipno ${u.latest} is out`,
+          body: "Update now, or later from Settings → About.",
+          action: {
+            label: "Update",
+            run: () => api.installUpdate(u).catch((e) => toastRef.current.push({ kind: "error", title: "Couldn't update", body: errText(e) })),
+          },
+        });
+      })
+      .catch(() => {});
+  }, [settings, onboarding]);
 
   const saveNow = useCallback(async () => {
     try {
@@ -145,15 +168,17 @@ export default function App() {
           />
         )}
         {!onboarding && view.name === "edit" && (
-          <Studio
-            autoClips={view.auto}
-            version={libraryVersion}
-            onExported={(path) => {
-              setLibraryVersion((v) => v + 1);
-              setView({ name: "library", open: path });
-            }}
-            toasts={toasts}
-          />
+          <Suspense fallback={<div className="muted small" style={{ padding: 24 }}><span className="spinner" /> Opening the editor…</div>}>
+            <Studio
+              autoClips={view.auto}
+              version={libraryVersion}
+              onExported={(path) => {
+                setLibraryVersion((v) => v + 1);
+                setView({ name: "library", open: path });
+              }}
+              toasts={toasts}
+            />
+          </Suspense>
         )}
         {!onboarding && view.name === "library" && (
           <Library

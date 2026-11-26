@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, CLIP_SOUNDS, ClipSound, errText, RunningApp, SoundFile, fmtSize, Game, micParamsOf, Monitor, prettyHotkey, Settings, Status } from "../lib/api";
+import { api, CLIP_SOUNDS, ClipSound, errText, RunningApp, SoundFile, fmtSize, Game, micParamsOf, Monitor, prettyHotkey, Settings, Status, UpdateInfo } from "../lib/api";
 import { Icon } from "../components/Icon";
 import { MicTester } from "../components/MicTester";
 import { SoundTrimmer } from "../components/SoundTrimmer";
@@ -99,7 +99,7 @@ export default function SettingsView({ status, toasts }: { status: Status | null
         {page === "notifications" && <NotificationsPage {...props} />}
         {page === "games" && <GamesPage toasts={toasts} />}
         {page === "storage" && <StoragePage {...props} />}
-        {page === "about" && <AboutPage status={status} />}
+        {page === "about" && <AboutPage {...props} />}
       </div>
       <div className={`savebar ${dirty ? "show" : ""}`}>
         <span>You have unsaved changes{status?.running ? " (recording restarts if needed)" : ""}.</span>
@@ -506,6 +506,31 @@ function AudioPage({ draft, set }: PageProps) {
                 <Toggle value={draft.micGate} onChange={(v) => set("micGate", v)} />
               </div>
             </Field>
+            <Field
+              label="Mic keybind"
+              hint={draft.micMode === "push" ? "Your mic records only while you hold one of these keys." : draft.micMode === "toggle" ? "Press one of these keys to mute or unmute your mic in clips." : "Your mic records all the time."}
+            >
+              <div className="seg">
+                {(["always", "push", "toggle"] as const).map((m) => (
+                  <button key={m} className={draft.micMode === m ? "on" : ""} onClick={() => set("micMode", m)}>
+                    {m === "always" ? "Always on" : m === "push" ? "Push to talk" : "Toggle"}
+                  </button>
+                ))}
+              </div>
+            </Field>
+            {draft.micMode !== "always" && (
+              <Field label="Keys" hint="Add the push-to-talk keys you use in Discord, OBS or your game; any of them works. Klipno doesn't block them, so those apps still get the key.">
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
+                  {draft.micBinds.map((b, i) => (
+                    <div className="row" key={i}>
+                      <HotkeyInput value={b} mouse onChange={(v) => set("micBinds", draft.micBinds.map((x, j) => (j === i ? v : x)))} />
+                      <button className="icon-btn" title="Remove key" onClick={() => set("micBinds", draft.micBinds.filter((_, j) => j !== i))}><Icon name="trash" /></button>
+                    </div>
+                  ))}
+                  <button className="btn ghost small" onClick={() => set("micBinds", [...draft.micBinds, ""])}><Icon name="plus" /> Add key</button>
+                </div>
+              </Field>
+            )}
             <Field label="Cut low rumble" hint="Removes desk bumps, AC hum and breath pops (below 80 Hz).">
               <Toggle value={draft.micHighPass} onChange={(v) => set("micHighPass", v)} />
             </Field>
@@ -892,11 +917,36 @@ function StoragePage({ draft, set }: PageProps) {
 
 // ---------------------------------------------------------------- About
 
-function AboutPage({ status }: { status: Status | null }) {
+function AboutPage({ status, draft, set, toasts }: PageProps) {
   const [version, setVersion] = useState("");
   useEffect(() => void getVersion().then(setVersion), []);
   const ffmpeg = useMemo(() => status?.ffmpegVersion?.match(/ffmpeg version (\S+)/)?.[1], [status?.ffmpegVersion]);
   const [notes, setNotes] = useState(false);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const check = async () => {
+    setChecking(true);
+    try {
+      const u = await api.checkUpdate();
+      setUpdate(u);
+      if (!u.available) toasts.push({ kind: "success", title: "Klipno is up to date" });
+    } catch (e) {
+      toasts.push({ kind: "error", title: "Couldn't check for updates", body: errText(e) });
+    } finally {
+      setChecking(false);
+    }
+  };
+  const install = async () => {
+    if (!update) return;
+    setInstalling(true);
+    try {
+      await api.installUpdate(update);
+    } catch (e) {
+      toasts.push({ kind: "error", title: "Couldn't update", body: errText(e) });
+      setInstalling(false);
+    }
+  };
   return (
     <>
       <PageHeader title="About" />
@@ -907,10 +957,26 @@ function AboutPage({ status }: { status: Status | null }) {
           <p className="muted">Lightweight, private game clipping. No accounts, no uploads.</p>
         </div>
       </div>
-      <Section>
+      <Section title="Updates">
         <Field label="Version">
           <span className="mono">{version || "…"}</span>
         </Field>
+        <Field label="Updates" hint={update ? (update.available ? `Klipno ${update.latest} is ready to install.` : "You have the latest version.") : "Klipno checks GitHub for new releases."}>
+          {update?.available ? (
+            <button className="btn primary" onClick={install} disabled={installing}>
+              <Icon name="download" /> {installing ? "Updating…" : `Update to ${update.latest}`}
+            </button>
+          ) : (
+            <button className="btn ghost" onClick={check} disabled={checking}>
+              <Icon name="restore" /> {checking ? "Checking…" : "Check for updates"}
+            </button>
+          )}
+        </Field>
+        <Field label="Check automatically" hint="Look for a new version when Klipno starts.">
+          <Toggle value={draft.autoUpdateCheck} onChange={(v) => set("autoUpdateCheck", v)} />
+        </Field>
+      </Section>
+      <Section>
         <Field label="What's new" hint="Patch notes for every version.">
           <button className="btn ghost" onClick={() => setNotes(true)}><Icon name="info" /> Patch notes</button>
         </Field>
@@ -992,13 +1058,28 @@ export function Toggle({ value, onChange }: { value: boolean; onChange: (v: bool
 
 const MOD_CODES = new Set(["ControlLeft", "ControlRight", "AltLeft", "AltRight", "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight"]);
 
-export function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+/** `mouse`: also accept mouse buttons 3-5 and a lone modifier (e.g. Left Ctrl), as push-to-talk keys. */
+export function HotkeyInput({ value, onChange, mouse }: { value: string; onChange: (v: string) => void; mouse?: boolean }) {
   const [listening, setListening] = useState(false);
   return (
     <button
       className={`hotkey ${listening ? "listening" : ""}`}
       onClick={() => setListening(true)}
       onBlur={() => setListening(false)}
+      onMouseDown={(e) => {
+        if (!mouse || !listening || e.button === 0 || e.button === 2) return;
+        e.preventDefault(); // the back/forward buttons would otherwise navigate
+        onChange(`Mouse${e.button + 1}`);
+        setListening(false);
+      }}
+      onMouseUp={(e) => mouse && e.button > 2 && e.preventDefault()}
+      onKeyUp={(e) => {
+        // A modifier released with nothing else pressed is bound on its own.
+        if (mouse && listening && MOD_CODES.has(e.code)) {
+          onChange(e.code);
+          setListening(false);
+        }
+      }}
       onKeyDown={(e) => {
         if (!listening) return;
         e.preventDefault();
@@ -1014,7 +1095,7 @@ export function HotkeyInput({ value, onChange }: { value: string; onChange: (v: 
         setListening(false);
       }}
     >
-      {listening ? "Press keys…" : prettyHotkey(value).split("+").join(" + ") || "Not set"}
+      {listening ? (mouse ? "Press a key or mouse button…" : "Press keys…") : prettyHotkey(value).split("+").join(" + ") || "Not set"}
     </button>
   );
 }

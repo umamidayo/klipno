@@ -39,6 +39,10 @@ pub struct Settings {
     pub mic_noise_suppression: bool,
     pub mic_gate: bool,
     pub mic_gate_threshold_db: f32,
+    /// "always" | "push" (record the mic only while a bind is held) | "toggle" (each press flips it).
+    pub mic_mode: String,
+    /// Keys for `mic_mode`, e.g. "Ctrl+KeyV", "Mouse4". Several so one app's bind isn't forced on another.
+    pub mic_binds: Vec<String>,
     pub system_volume: f32,
     /// Which output(s) "game audio" records: "" = the Windows default (follows changes),
     /// "*" = all outputs mixed, otherwise a device name.
@@ -58,6 +62,8 @@ pub struct Settings {
     pub launch_at_startup: bool,
     /// Open to the tray instead of showing the window, even when launched by hand.
     pub start_minimized: bool,
+    /// Look for a newer Klipno on GitHub now and then.
+    pub auto_update_check: bool,
     pub organize_by_app: bool,
     pub play_sound_on_save: bool,
     /// "chime" | "pop" | "marimba" | "shutter" | "coin" | "custom"
@@ -118,6 +124,8 @@ impl Default for Settings {
             mic_noise_suppression: true,
             mic_gate: true,
             mic_gate_threshold_db: -45.0,
+            mic_mode: "always".into(),
+            mic_binds: Vec::new(),
             system_volume: 1.0,
             system_audio_device: String::new(),
             storage_limit_gb: 0.0,
@@ -129,6 +137,7 @@ impl Default for Settings {
             separate_audio_tracks: false,
             launch_at_startup: false,
             start_minimized: false,
+            auto_update_check: true,
             organize_by_app: true,
             play_sound_on_save: true,
             clip_sound: "chime".into(),
@@ -180,6 +189,10 @@ impl Settings {
         if !matches!(self.capture_mode.as_str(), "games" | "desktop" | "off") {
             self.capture_mode = "games".into();
         }
+        if !matches!(self.mic_mode.as_str(), "always" | "push" | "toggle") {
+            self.mic_mode = "always".into();
+        }
+        self.mic_binds.retain(|b| !b.trim().is_empty());
         self.mic_volume = self.mic_volume.clamp(0.0, 4.0);
         self.system_volume = self.system_volume.clamp(0.0, 4.0);
         self.mic_gate_threshold_db = self.mic_gate_threshold_db.clamp(-90.0, 0.0);

@@ -183,6 +183,8 @@ struct Info {
     installed_version: Option<String>,
     size_mb: u64,
     running: bool,
+    /// Started by Klipno's "Install update": installs over the current copy without asking.
+    update: bool,
 }
 
 fn uninstall_mode() -> bool {
@@ -202,6 +204,7 @@ fn info() -> Result<Info, String> {
         installed_dir: installed.map(|d| d.display().to_string()),
         size_mb: total.div_ceil(1024 * 1024),
         running: klipno_running(),
+        update: std::env::args().any(|a| a == "--update"),
     })
 }
 

@@ -67,6 +67,42 @@ fn walk(root: &Path, dir: &Path, depth: u32, out: &mut Vec<Clip>) {
     }
 }
 
+/// Peaks per second in `audio_peaks`.
+pub const PEAK_RATE: usize = 50;
+
+/// The loudest sample (0..1, louder channel) of every 20 ms of a file's sound, for the editor's
+/// audio meters. Cached next to the thumbnails; empty when the file has no sound.
+pub fn audio_peaks(tools: &Tools, cache: &Path, path: &Path) -> Result<Vec<f32>> {
+    std::fs::create_dir_all(cache)?;
+    let file = cache.join(format!("{}.peaks.json", cache_key(path)));
+    if let Some(v) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        return Ok(v);
+    }
+    const RATE: usize = 8000;
+    // Decoded with its own channels (FFmpeg's up/downmixing would change the levels), so the
+    // loudest channel counts.
+    let probe = ffmpeg::command(&tools.ffprobe)
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()?;
+    let channels: usize = String::from_utf8_lossy(&probe.stdout).trim().parse().unwrap_or(0);
+    if channels == 0 {
+        std::fs::write(&file, b"[]")?;
+        return Ok(vec![]);
+    }
+    let out = ffmpeg::command(&tools.ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-vn", "-map", "0:a:0", "-ar", &RATE.to_string(), "-f", "f32le", "-"])
+        .stdin(Stdio::null())
+        .output()?;
+    let samples: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let peaks: Vec<f32> = samples.chunks(channels * RATE / PEAK_RATE).map(|c| (c.iter().fold(0f32, |m, s| m.max(s.abs())) * 1000.0).round() / 1000.0).collect();
+    std::fs::write(&file, serde_json::to_vec(&peaks)?)?;
+    Ok(peaks)
+}
+
 /// Cache key that changes whenever the file does.
 fn cache_key(path: &Path) -> String {
     let mut h = DefaultHasher::new();
@@ -224,6 +260,60 @@ pub fn sanitize_name(s: &str) -> String {
     trimmed.chars().take(60).collect()
 }
 
+/// Videos under `src` to bring into the library: (file, library sub-folder, size). Files in a
+/// sub-folder go to a folder of the same name (Medal, NVIDIA and others sort clips by game,
+/// like Klipno); loose files go to "Imported". Anything already in `library` is skipped.
+pub fn import_plan(src: &Path, library: &Path) -> Vec<(PathBuf, String, u64)> {
+    fn go(dir: &Path, folder: Option<&str>, depth: u32, lib: &Path, out: &mut Vec<(PathBuf, String, u64)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(md) = e.metadata() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.canonicalize().is_ok_and(|c| c.starts_with(lib)) || name.starts_with('.') {
+                continue;
+            }
+            if md.is_dir() {
+                if depth < 3 {
+                    go(&p, Some(folder.unwrap_or(&name)), depth + 1, lib, out);
+                }
+                continue;
+            }
+            let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if VIDEO_EXT.contains(&ext.as_str()) && !name.ends_with(".tmp.mp4") {
+                let f = sanitize_name(folder.unwrap_or("Imported"));
+                out.push((p, if f.is_empty() { "Imported".into() } else { f }, md.len()));
+            }
+        }
+    }
+    let lib = library.canonicalize().unwrap_or_else(|_| library.to_path_buf());
+    let mut out = Vec::new();
+    go(src, None, 0, &lib, &mut out);
+    out
+}
+
+/// Moves (or copies) `file` into `library/folder`, never overwriting, keeping its date so it
+/// sorts where it belongs. A move across drives is a copy, then the original is deleted.
+pub fn import_one(file: &Path, library: &Path, folder: &str, copy: bool) -> std::io::Result<PathBuf> {
+    let dir = library.join(folder);
+    std::fs::create_dir_all(&dir)?;
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into());
+    let ext = file.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_else(|| "mp4".into());
+    let target = unique_path(&dir, &stem, &ext);
+    if !copy && std::fs::rename(file, &target).is_ok() {
+        return Ok(target);
+    }
+    std::fs::copy(file, &target)?;
+    if let Ok(t) = std::fs::metadata(file).and_then(|m| m.modified()) {
+        let _ = std::fs::File::options().write(true).open(&target).and_then(|f| f.set_modified(t));
+    }
+    if !copy {
+        // The copy is complete; if the original can't be deleted it's just left in place.
+        let _ = std::fs::remove_file(file);
+    }
+    Ok(target)
+}
+
 /// Returns `dir/stem.ext`, or `dir/stem (2).ext`, ... if it already exists.
 pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let first = dir.join(format!("{stem}.{ext}"));
@@ -261,6 +351,54 @@ mod tests {
             modified: now - age_days * 86_400_000,
             favorite: false,
         }
+    }
+
+    #[test]
+    fn import_sorts_by_folder_skips_the_library_and_keeps_dates() {
+        let root = std::env::temp_dir().join(format!("klipno_import_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (src, lib) = (root.join("Medal"), root.join("Medal").join("Klipno"));
+        for d in [src.join("Valorant"), lib.join("Valorant")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(src.join("Valorant").join("ace.mp4"), b"a").unwrap();
+        std::fs::write(src.join("loose.mkv"), b"b").unwrap();
+        std::fs::write(src.join("notes.txt"), b"c").unwrap();
+        std::fs::write(lib.join("Valorant").join("ace.mp4"), b"old").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::File::options().write(true).open(src.join("loose.mkv")).unwrap().set_modified(old).unwrap();
+
+        let mut plan = import_plan(&src, &lib);
+        plan.sort();
+        let names: Vec<_> = plan.iter().map(|(p, f, _)| (p.file_name().unwrap().to_string_lossy().into_owned(), f.clone())).collect();
+        assert_eq!(names, [("ace.mp4".to_string(), "Valorant".to_string()), ("loose.mkv".into(), "Imported".into())]);
+
+        let moved = import_one(&plan[0].0, &lib, &plan[0].1, false).unwrap();
+        assert_eq!(moved, lib.join("Valorant").join("ace (2).mp4"), "never overwrites");
+        assert!(!plan[0].0.exists(), "moved");
+        let copied = import_one(&plan[1].0, &lib, &plan[1].1, true).unwrap();
+        assert!(plan[1].0.exists(), "copy keeps the original");
+        assert_eq!(std::fs::metadata(&copied).unwrap().modified().unwrap(), old, "keeps the date");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Run with: cargo test peaks_probe -- --ignored
+    #[test]
+    #[ignore]
+    fn peaks_probe() {
+        let tools = crate::ffmpeg::locate("").unwrap();
+        let dir = std::env::temp_dir().join(format!("klipno_peaks_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("half.wav");
+        assert!(std::process::Command::new(&tools.ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t):d=2"]).arg(&f).status().unwrap().success());
+        let peaks = audio_peaks(&tools, &dir.join("cache"), &f).unwrap();
+        assert!((99..=101).contains(&peaks.len()), "{}", peaks.len());
+        assert!(peaks.iter().all(|p| (p - 0.5).abs() < 0.03), "{peaks:?}");
+        assert_eq!(audio_peaks(&tools, &dir.join("cache"), &f).unwrap(), peaks, "cached");
+        let left = dir.join("left.wav");
+        assert!(std::process::Command::new(&tools.ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t)|0:d=1"]).arg(&left).status().unwrap().success());
+        assert!(audio_peaks(&tools, &dir.join("cache"), &left).unwrap().iter().all(|p| (p - 0.5).abs() < 0.03), "sound in one channel isn't halved");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

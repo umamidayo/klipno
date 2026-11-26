@@ -23,6 +23,8 @@ export interface Settings {
   micNoiseSuppression: boolean;
   micGate: boolean;
   micGateThresholdDb: number;
+  micMode: "always" | "push" | "toggle";
+  micBinds: string[];
   systemVolume: number;
   systemAudioDevice: string;
   storageLimitGb: number;
@@ -33,6 +35,7 @@ export interface Settings {
   separateAudioTracks: boolean;
   launchAtStartup: boolean;
   startMinimized: boolean;
+  autoUpdateCheck: boolean;
   organizeByApp: boolean;
   playSoundOnSave: boolean;
   clipSound: ClipSound;
@@ -207,8 +210,8 @@ export const api = {
   clipDurations: (paths: string[]) => invoke<number[]>("clip_durations", { paths }),
   /** Progress for both arrives as `edit-progress` events ({ pct, label }). */
   autoMontage: (request: { clips: string[]; music: string; beatsPerClip: number; gameAudio: boolean; title: Project["title"]; accent: string }) =>
-    invoke<Project>("auto_montage", { request }),
-  exportProject: (project: Project, name: string) => invoke<string>("export_project", { project, name }),
+    invoke<unknown>("auto_montage", { request }),
+  exportProject: (project: Project, name: string, options?: { quality: string; codec: string; audioKbps: number }) => invoke<string>("export_project", { project, name, options }),
   soundLibrary: () => invoke<LibraryFile[]>("sound_library"),
   addSoundFolder: (path: string) => invoke<void>("add_sound_folder", { path }),
   removeSoundFolder: (path: string) => invoke<void>("remove_sound_folder", { path }),
@@ -223,6 +226,24 @@ export const api = {
   renameClip: (path: string, name: string) => invoke<string>("rename_clip", { path, name }),
   showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
   openClipsFolder: () => invoke<void>("open_clips_folder"),
+  deleteSoundFile: (path: string) => invoke<void>("delete_sound_file", { path }),
+  /** Which of these files still exist. */
+  filesExist: (paths: string[]) => invoke<boolean[]>("files_exist", { paths }),
+  checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  /** Downloads, checks and runs the new installer; Klipno closes and the installer reopens it. */
+  installUpdate: (u: UpdateInfo) => invoke<void>("install_update", { setupUrl: u.setupUrl, checksumUrl: u.checksumUrl }),
+  listFonts: () => invoke<{ family: string; style: string; file: string }[]>("list_fonts"),
+  /** Loudest sample of every 20 ms (50 per second), 0..1; empty without sound. */
+  audioPeaks: (path: string) => invoke<number[]>("audio_peaks", { path }),
+  listProjects: () => invoke<{ name: string; modified: number }[]>("list_projects"),
+  /** Returns the name it was saved under (cleaned up for use as a file name). */
+  saveProject: (name: string, data: string) => invoke<string>("save_project", { name, data }),
+  loadProject: (name: string) => invoke<string>("load_project", { name }),
+  deleteProject: (name: string) => invoke<void>("delete_project", { name }),
+  importSources: () => invoke<[string, string][]>("import_sources"),
+  importScan: (source: string) => invoke<{ count: number; bytes: number; folders: string[] }>("import_scan", { source }),
+  /** Progress arrives as "import-progress" events: [done, total]. */
+  importClips: (source: string, copy: boolean) => invoke<{ imported: number; failed: string[] }>("import_clips", { source, copy }),
   exportClip: (request: ExportRequest) => invoke<string>("export_clip", { request }),
   listMonitors: () => invoke<Monitor[]>("list_monitors"),
   listMics: () => invoke<string[]>("list_mics"),
@@ -237,7 +258,11 @@ export const api = {
   micTestStart: (device: string, params: MicParams) => invoke<void>("mic_test_start", { device, params }),
   micTestUpdate: (params: MicParams) => invoke<void>("mic_test_update", { params }),
   micTestStop: () => invoke<void>("mic_test_stop"),
-  micTestRecord: (seconds: number) => invoke<{ original: string; processed: string }>("mic_test_record", { seconds }),
+  micTestRecordStart: () => invoke<void>("mic_test_record_start"),
+  /** Returns the take's length in seconds. */
+  micTestRecordStop: () => invoke<number>("mic_test_record_stop"),
+  /** The last take with these settings applied: a WAV to play. */
+  micTestRender: (params: MicParams) => invoke<string>("mic_test_render", { params }),
 };
 
 export const fileUrl = (p: string) => convertFileSrc(p);
@@ -292,10 +317,25 @@ export function fmtAgo(ms: number): string {
   return new Date(ms).toLocaleDateString();
 }
 
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  available: boolean;
+  notes: string;
+  page: string;
+  setupUrl: string | null;
+  checksumUrl: string | null;
+  size: number;
+}
+
 export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
 
 export function prettyHotkey(h: string): string {
-  return h.replace(/Key([A-Z])/g, "$1").replace(/Digit(\d)/g, "$1");
+  return h
+    .replace(/Key([A-Z])/g, "$1")
+    .replace(/Digit(\d)/g, "$1")
+    .replace(/(Control|Shift|Alt|Meta)(Left|Right)/g, (_, k, side) => `${side} ${k === "Control" ? "Ctrl" : k === "Meta" ? "Win" : k}`)
+    .replace(/Mouse(\d)/g, "Mouse $1");
 }

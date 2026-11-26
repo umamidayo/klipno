@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { applyTheme } from "../lib/theme";
 
 interface Msg {
-  kind: "recording" | "saved" | "error";
+  kind: "recording" | "saved" | "error" | "mic-on" | "mic-off";
   title: string;
   body: string;
 }
@@ -31,7 +31,7 @@ export default function Overlay() {
   return (
     <div key={msg.n} className={`ov-card ${msg.kind}`}>
       <div className="ov-icon">
-        {msg.kind === "recording" ? <span className="ov-rec" /> : <Icon name={msg.kind === "saved" ? "check" : "alert"} size={20} />}
+        {msg.kind === "recording" ? <span className="ov-rec" /> : <Icon name={msg.kind === "saved" ? "check" : msg.kind === "mic-on" ? "volume" : msg.kind === "mic-off" ? "mute" : "alert"} size={20} />}
       </div>
       <div className="ov-text">
         <strong>{msg.title}</strong>

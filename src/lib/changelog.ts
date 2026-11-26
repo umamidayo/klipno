@@ -9,6 +9,18 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.8.0",
+    date: "2026-11-26",
+    headline: "Update checks, a cleaner microphone, text clips and easier imports",
+    notes: [
+      { title: "Updates", text: "Klipno checks for new versions when it starts and offers to update in one click. Check any time from Settings → About." },
+      { title: "Microphone", text: "Noise removal (RNNoise) and a noise gate, plus a mic test with a live level meter and a playback of your settings." },
+      { title: "Mic keys", text: "Record your mic only while you hold a key (push-to-talk), or press one to mute and unmute it." },
+      { title: "Text clips", text: "Add titles and captions to edits, with any installed font." },
+      { title: "Import clips", text: "Bring clips over from Medal, OBS, NVIDIA or any folder into the Library." },
+    ],
+  },
+  {
     version: "0.7.0",
     date: "2026-11-24",
     headline: "A video editor, beat-synced montages, a new Home and themes",

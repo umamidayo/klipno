@@ -102,8 +102,8 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
           {today.length > 0 && <span className="muted small">{today.length} clip{today.length === 1 ? "" : "s"} · {fmtSize(today.reduce((n, c) => n + c.size, 0))}</span>}
           <div className="spacer" />
           {today.length >= 2 && (
-            <button className="btn small" onClick={makeMontage} title="Edit today's clips into a montage with music">
-              <Icon name="wand" size={14} /> Make montage
+            <button className="btn small" onClick={makeMontage} title="Let Klipno edit today's clips into one video, cut to music">
+              <Icon name="wand" size={14} /> Auto-edit
             </button>
           )}
           {clips && clips.length > 0 && <button className="btn ghost small" onClick={onLibrary}>Open Library <Icon name="back" size={14} /></button>}

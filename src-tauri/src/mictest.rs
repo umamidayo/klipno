@@ -1,5 +1,5 @@
-//! Microphone test: a live level meter and short A/B recordings (original vs processed),
-//! using exactly the same processing chain as the recorder.
+//! Microphone test: a live level meter, and a recording of any length (up to 5 minutes) that
+//! can be played back through the processing chain with whatever settings are on screen.
 
 use crate::audio::{self, SAMPLE_RATE};
 use crate::micfx::{Levels, MicParams, MicProcessor, SharedParams};
@@ -12,12 +12,15 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// The longest test recording (samples at 48 kHz).
+pub const MAX_SECS: usize = 300;
+
 struct Capture {
-    want: usize,
     raw: Vec<f32>,
-    processed: Vec<f32>,
-    done: mpsc::Sender<(Vec<f32>, Vec<f32>)>,
 }
+
+/// The last test recording, unprocessed, so it can be replayed with different settings.
+static LAST: Mutex<Vec<f32>> = Mutex::new(Vec::new());
 
 pub struct MicTest {
     stop: Arc<AtomicBool>,
@@ -46,11 +49,8 @@ impl MicTest {
                 processor.process(&mono, &mut out, Some(&mut raw));
                 let mut cap = capture2.lock().unwrap();
                 if let Some(c) = cap.as_mut() {
-                    c.raw.extend_from_slice(&raw);
-                    c.processed.extend_from_slice(&out);
-                    if c.processed.len() >= c.want {
-                        let c = cap.take().unwrap();
-                        let _ = c.done.send((c.raw, c.processed));
+                    if c.raw.len() < MAX_SECS * SAMPLE_RATE as usize {
+                        c.raw.extend_from_slice(&raw);
                     }
                 }
             };
@@ -103,12 +103,61 @@ impl Drop for MicTest {
 pub struct CaptureHandle(Arc<Mutex<Option<Capture>>>);
 
 impl CaptureHandle {
-    /// Records `secs` seconds; returns (original, processed) mono 48 kHz samples.
-    pub fn record(&self, secs: f32) -> Result<(Vec<f32>, Vec<f32>)> {
-        let (tx, rx) = mpsc::channel();
-        let want = (secs * SAMPLE_RATE as f32) as usize;
-        *self.0.lock().unwrap() = Some(Capture { want, raw: Vec::with_capacity(want), processed: Vec::with_capacity(want), done: tx });
-        rx.recv_timeout(Duration::from_secs_f32(secs + 3.0)).map_err(|_| anyhow!("No audio arrived from the microphone"))
+    /// Starts recording (any length, up to `MAX_SECS`).
+    pub fn start(&self) {
+        *self.0.lock().unwrap() = Some(Capture { raw: Vec::with_capacity(SAMPLE_RATE as usize * 30) });
+    }
+
+    /// Stops recording and keeps it for `render`; returns its length in seconds.
+    pub fn stop(&self) -> Result<f32> {
+        let c = self.0.lock().unwrap().take().ok_or_else(|| anyhow!("Nothing is being recorded"))?;
+        if c.raw.len() < SAMPLE_RATE as usize / 4 {
+            return Err(anyhow!("No audio arrived from the microphone"));
+        }
+        let secs = c.raw.len() as f32 / SAMPLE_RATE as f32;
+        *LAST.lock().unwrap() = c.raw;
+        Ok(secs)
+    }
+}
+
+/// The last recording through the processing chain with `params` (a fresh chain, as a clip
+/// would start), as mono 48 kHz samples.
+pub fn render(params: MicParams) -> Result<Vec<f32>> {
+    let raw = LAST.lock().unwrap().clone();
+    if raw.is_empty() {
+        return Err(anyhow!("Record something first"));
+    }
+    Ok(process(&raw, params))
+}
+
+fn process(raw: &[f32], params: MicParams) -> Vec<f32> {
+    let mut p = MicProcessor::new(Arc::new(RwLock::new(params)));
+    let mut out = Vec::with_capacity(raw.len());
+    // In 10 ms blocks, like the capture callback.
+    for block in raw.chunks(480) {
+        p.process(block, &mut out, None);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replays_a_recording_with_any_settings() {
+        // A loud tone, then near silence: with the gate on, the quiet half goes silent.
+        let rate = SAMPLE_RATE as usize;
+        let raw: Vec<f32> = (0..rate * 2).map(|i| if i < rate { 0.3 * (i as f32 * 0.05).sin() } else { 0.0005 * (i as f32 * 0.05).sin() }).collect();
+        let open = MicParams { suppression: false, high_pass: false, gate: false, gate_threshold_db: -90.0, volume: 1.0 };
+        let gated = MicParams { gate: true, gate_threshold_db: -40.0, ..open };
+        let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        let (a, b) = (process(&raw, open), process(&raw, gated));
+        assert_eq!(a.len(), raw.len(), "nothing lost or added");
+        let tail = rate + rate / 2..rate * 2;
+        assert!(rms(&a[tail.clone()]) > 0.0002, "without the gate the quiet part stays");
+        assert!(rms(&b[tail]) < 0.00005, "the gate silences it");
+        assert!(rms(&b[rate / 4..rate]) > 0.1, "the loud part passes");
     }
 }
 
