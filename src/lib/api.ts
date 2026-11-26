@@ -29,6 +29,8 @@ export interface Settings {
   systemVolume: number;
   systemAudioDevice: string;
   storageLimitGb: number;
+  /** Remove the oldest clips to stay under the limits; off = clipping stops at the size limit. */
+  autoCleanup: boolean;
   maxClipAgeDays: number;
   hotkey: string;
   showOverlay: boolean;
@@ -54,6 +56,8 @@ export interface Settings {
   soundFolders: string[];
   /** UI language code; "" = follow Windows. */
   language: string;
+  /** Other apps' clip folders shown in the Library where they are. */
+  linkedFolders: string[];
 }
 
 export interface CustomTheme {
@@ -99,6 +103,27 @@ export interface Clip {
   size: number;
   modified: number;
   favorite: boolean;
+  /** In a linked folder (another app's clips): never removed by automatic cleanup. */
+  linked: boolean;
+}
+
+export interface ImportResult {
+  imported: number;
+  failed: string[];
+  /** Not imported because it stopped early (untouched where they were). */
+  left: number;
+  stopped: "cancelled" | "space" | null;
+}
+
+export interface ImportScan {
+  count: number;
+  bytes: number;
+  folders: string[];
+  /** Bytes the library's drive needs to copy / move them (a move on the same drive needs none). */
+  needCopy: number;
+  needMove: number;
+  /** Usable free bytes there (2 GB is kept free for recording); null if unknown. */
+  free: number | null;
 }
 
 export interface MediaInfo {
@@ -200,6 +225,9 @@ export interface ExportRequest {
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  /** What saving these cleanup limits (0 = off) would send to the Recycle Bin right away. */
+  cleanupPreview: (autoCleanup: boolean, storageLimitGb: number, maxClipAgeDays: number) =>
+    invoke<{ count: number; bytes: number; free: number | null }>("cleanup_preview", { autoCleanup, storageLimitGb, maxClipAgeDays }),
   getStatus: () => invoke<Status>("get_status"),
   setCaptureMode: (mode: CaptureMode) => invoke<void>("set_capture_mode", { mode }),
   /** Same as the hotkey; the result arrives as a clip-saved / clip-error event. */
@@ -231,6 +259,8 @@ export const api = {
   renameClip: (path: string, name: string) => invoke<string>("rename_clip", { path, name }),
   showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
   openClipsFolder: () => invoke<void>("open_clips_folder"),
+  /** Opens any folder in Explorer. */
+  openFolder: (path: string) => invoke<void>("open_folder", { path }),
   deleteSoundFile: (path: string) => invoke<void>("delete_sound_file", { path }),
   /** Which of these files still exist. */
   filesExist: (paths: string[]) => invoke<boolean[]>("files_exist", { paths }),
@@ -246,9 +276,15 @@ export const api = {
   loadProject: (name: string) => invoke<string>("load_project", { name }),
   deleteProject: (name: string) => invoke<void>("delete_project", { name }),
   importSources: () => invoke<[string, string][]>("import_sources"),
-  importScan: (source: string) => invoke<{ count: number; bytes: number; folders: string[] }>("import_scan", { source }),
-  /** Progress arrives as "import-progress" events: [done, total]. */
-  importClips: (source: string, copy: boolean) => invoke<{ imported: number; failed: string[] }>("import_clips", { source, copy }),
+  importScan: (source: string) => invoke<ImportScan>("import_scan", { source }),
+  /** Progress arrives as "import-progress" events: [done, total]. `left`: not imported because it stopped early. */
+  importClips: (source: string, copy: boolean) => invoke<ImportResult>("import_clips", { source, copy }),
+  /** The running import's [done, total], or null. */
+  importStatus: () => invoke<[number, number] | null>("import_status"),
+  /** Stops the running import safely after (or in the middle of) the current clip. */
+  cancelImport: () => invoke<void>("cancel_import"),
+  /** Shows a folder's clips in the Library where they are. */
+  linkFolder: (path: string) => invoke<void>("link_folder", { path }),
   exportClip: (request: ExportRequest) => invoke<string>("export_clip", { request }),
   listMonitors: () => invoke<Monitor[]>("list_monitors"),
   listMics: () => invoke<string[]>("list_mics"),

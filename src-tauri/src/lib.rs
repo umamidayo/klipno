@@ -441,16 +441,50 @@ struct ClipDone {
     hidden_secs: f64,
 }
 
-/// Applies the storage limits (oldest clips go to the Recycle Bin). Off unless configured.
-fn run_cleanup(app: &AppHandle) {
-    let s = state(app).settings.lock().unwrap().clone();
-    let max_bytes = (s.storage_limit_gb > 0.0).then(|| (s.storage_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64);
-    let max_age = (s.max_clip_age_days > 0).then(|| s.max_clip_age_days as u64 * 86_400_000);
+/// The clips cleanup would remove with these limits (0 = off), out of Klipno's own clips.
+fn cleanup_targets(app: &AppHandle, limit_gb: f64, max_age_days: u32) -> Vec<clips::Clip> {
+    let max_bytes = (limit_gb > 0.0).then(|| (limit_gb * 1024.0 * 1024.0 * 1024.0) as u64);
+    let max_age = (max_age_days > 0).then(|| max_age_days as u64 * 86_400_000);
     if max_bytes.is_none() && max_age.is_none() {
-        return;
+        return Vec::new();
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let doomed = clips::plan_cleanup(&list_clips_marked(app), max_bytes, max_age, now);
+    // Linked folders belong to other apps: their clips neither count nor get removed.
+    let own: Vec<clips::Clip> = list_clips_marked(app).into_iter().filter(|c| !c.linked).collect();
+    let doomed: std::collections::HashSet<PathBuf> = clips::plan_cleanup(&own, max_bytes, max_age, now).into_iter().collect();
+    own.into_iter().filter(|c| doomed.contains(&c.path)).collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupPreview {
+    /// Clips (and their bytes) that would go to the Recycle Bin right away with these limits.
+    count: usize,
+    bytes: u64,
+    /// Free space on the clips folder's drive.
+    free: Option<u64>,
+}
+
+/// What saving these cleanup limits would do now, so Settings can say it before anything is removed.
+#[tauri::command]
+async fn cleanup_preview(app: AppHandle, auto_cleanup: bool, storage_limit_gb: f64, max_clip_age_days: u32) -> CleanupPreview {
+    let doomed = if auto_cleanup { cleanup_targets(&app, storage_limit_gb, max_clip_age_days) } else { Vec::new() };
+    let dir = state(&app).settings.lock().unwrap().clips_dir.clone();
+    CleanupPreview { count: doomed.len(), bytes: doomed.iter().map(|c| c.size).sum(), free: clips::free_space(&dir) }
+}
+
+/// With auto cleanup on: moves the oldest clips to the Recycle Bin to respect the limits.
+fn run_cleanup(app: &AppHandle) {
+    if !state(app).settings.lock().unwrap().auto_cleanup {
+        return;
+    }
+    // Imported clips are old: cleanup would take them first while they're still arriving.
+    if IMPORT_RUNNING.load(Ordering::SeqCst) {
+        klog!("[storage] cleanup skipped: an import is running");
+        return;
+    }
+    let s = state(app).settings.lock().unwrap().clone();
+    let doomed: Vec<PathBuf> = cleanup_targets(app, s.storage_limit_gb, s.max_clip_age_days).into_iter().map(|c| c.path).collect();
     if doomed.is_empty() {
         return;
     }
@@ -490,6 +524,17 @@ fn trigger_save(app: &AppHandle) {
         let target = st.target.lock().unwrap().clone();
         let monitor = target.as_ref().and_then(|t| t.hmonitor);
 
+        // Without auto cleanup, a full clips folder stops clipping until the user makes room.
+        if !settings.auto_cleanup && settings.storage_limit_gb > 0.0 {
+            let used: u64 = clips::list(&settings.clips_dir).iter().map(|c| c.size).sum();
+            let limit = (settings.storage_limit_gb * 1024.0 * 1024.0 * 1024.0) as u64;
+            if used >= limit {
+                let body = "Your clips reached the {limit} GB limit. Remove some in the Library, or raise the limit in Settings → Storage.";
+                overlay(&app, "error", "Clips folder is full", body, &[("limit", settings.storage_limit_gb.to_string())], None);
+                let _ = app.emit("clip-error", ClipDone { id: 0, path: None, error: Some(body.replace("{limit}", &settings.storage_limit_gb.to_string())), hidden_secs: 0.0 });
+                return;
+            }
+        }
         let rec = st.recorder.lock().unwrap();
         if !rec.is_running_now() {
             drop(rec);
@@ -565,7 +610,7 @@ fn allow_asset_dirs(app: &AppHandle, settings: &Settings) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = scope.allow_directory(&dir, true);
     }
-    for dir in &settings.sound_folders {
+    for dir in settings.sound_folders.iter().chain(&settings.linked_folders) {
         let _ = scope.allow_directory(dir, true);
     }
 }
@@ -574,6 +619,9 @@ fn persist_settings(app: &AppHandle, new: Settings) -> CmdResult<Settings> {
     let new = new.sanitized();
     let st = state(app);
     let old = st.settings.lock().unwrap().clone();
+    if new.clips_dir != old.clips_dir && IMPORT_RUNNING.load(Ordering::SeqCst) {
+        return Err("The clips folder can't change while clips are being imported. Stop the import or let it finish first.".into());
+    }
     if new.hotkey != old.hotkey {
         apply_hotkey(app, &new.hotkey)?;
     }
@@ -588,7 +636,7 @@ fn persist_settings(app: &AppHandle, new: Settings) -> CmdResult<Settings> {
     if new.launch_at_startup != old.launch_at_startup {
         winutil::set_run_at_startup(new.launch_at_startup).map_err(err)?;
     }
-    if new.storage_limit_gb != old.storage_limit_gb || new.max_clip_age_days != old.max_clip_age_days {
+    if new.auto_cleanup != old.auto_cleanup || new.storage_limit_gb != old.storage_limit_gb || new.max_clip_age_days != old.max_clip_age_days {
         run_cleanup(app);
     }
     let monitor_changed = new.capture_mode == "desktop" && new.monitor != old.monitor;
@@ -743,8 +791,17 @@ fn remove_sound(app: AppHandle, path: PathBuf) -> CmdResult<()> {
 /// All clips, with favorites marked.
 fn list_clips_marked(app: &AppHandle) -> Vec<clips::Clip> {
     let st = state(app);
-    let dir = st.settings.lock().unwrap().clips_dir.clone();
+    let (dir, linked) = {
+        let s = st.settings.lock().unwrap();
+        (s.clips_dir.clone(), s.linked_folders.clone())
+    };
     let mut v = clips::list(&dir);
+    let mut seen: std::collections::HashSet<PathBuf> = v.iter().map(|c| c.path.clone()).collect();
+    for l in &linked {
+        // A linked folder inside the library (or holding it) mustn't list clips twice.
+        v.extend(clips::list_linked(l).into_iter().filter(|c| seen.insert(c.path.clone())));
+    }
+    v.sort_by(|a, b| b.modified.cmp(&a.modified));
     st.favorites.lock().unwrap().mark(&mut v);
     v
 }
@@ -853,6 +910,21 @@ fn remove_sound_folder(app: AppHandle, path: PathBuf) -> CmdResult<()> {
     let mut s = state(&app).settings.lock().unwrap().clone();
     s.sound_folders.retain(|f| f != &path);
     persist_settings(&app, s)?;
+    Ok(())
+}
+
+/// Shows another app's clip folder in the Library where it is (nothing is copied or moved).
+#[tauri::command]
+fn link_folder(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+    if !path.is_dir() {
+        return Err("That folder doesn't exist".into());
+    }
+    let mut s = state(&app).settings.lock().unwrap().clone();
+    if !s.linked_folders.contains(&path) {
+        s.linked_folders.push(path);
+        persist_settings(&app, s)?;
+    }
+    let _ = app.emit("library-changed", ());
     Ok(())
 }
 
@@ -1076,6 +1148,47 @@ struct ImportScan {
     count: usize,
     bytes: u64,
     folders: Vec<String>,
+    /// Space the library's drive needs to copy them, and what it has (None if unknown).
+    /// A move on the same drive needs none.
+    need_copy: u64,
+    need_move: u64,
+    free: Option<u64>,
+}
+
+/// Kept free on the library's drive during an import, so recording and saving clips still work.
+const IMPORT_HEADROOM: u64 = 2 << 30;
+/// Set by `cancel_import`; the running import stops safely at the next chance.
+static IMPORT_CANCEL: AtomicBool = AtomicBool::new(false);
+/// An import is running (only one at a time). It runs in the background while Klipno is used.
+static IMPORT_RUNNING: AtomicBool = AtomicBool::new(false);
+/// The running import's [done, total], for a window that (re)loads mid-import.
+static IMPORT_PROGRESS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+/// The running import's progress, if any.
+#[tauri::command]
+fn import_status() -> Option<(usize, usize)> {
+    *IMPORT_PROGRESS.lock().unwrap()
+}
+
+/// Before Klipno exits: stops a running import safely and waits for it (its current copy is
+/// discarded, the original stays), so quitting or updating never leaves a broken clip.
+fn stop_import_and_wait() {
+    if !IMPORT_RUNNING.load(Ordering::SeqCst) {
+        return;
+    }
+    klog!("[import] stopping for exit");
+    IMPORT_CANCEL.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while IMPORT_RUNNING.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Stops the running import. The clip being copied is discarded (its original stays put);
+/// clips already imported stay.
+#[tauri::command]
+fn cancel_import() {
+    IMPORT_CANCEL.store(true, Ordering::Relaxed);
 }
 
 /// What importing `source` would bring in (nothing is changed).
@@ -1087,40 +1200,92 @@ async fn import_scan(app: AppHandle, source: PathBuf) -> CmdResult<ImportScan> {
         let mut folders: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
         folders.sort();
         folders.dedup();
-        ImportScan { count: plan.len(), bytes: plan.iter().map(|p| p.2).sum(), folders }
+        ImportScan {
+            count: plan.len(),
+            bytes: plan.iter().map(|p| p.2).sum(),
+            folders,
+            need_copy: clips::import_needs(&plan, &lib, true),
+            need_move: clips::import_needs(&plan, &lib, false),
+            free: clips::free_space(&lib).map(|f| f.saturating_sub(IMPORT_HEADROOM)),
+        }
     })
     .await
     .map_err(err)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ImportResult {
     imported: usize,
     failed: Vec<String>,
+    /// Clips not imported because it stopped early (they're untouched where they were).
+    left: usize,
+    /// "cancelled" | "space" when it stopped early.
+    stopped: Option<&'static str>,
 }
 
 /// Moves or copies another app's clips into the library. Progress: "import-progress" [done, total].
 #[tauri::command]
 async fn import_clips(app: AppHandle, source: PathBuf, copy: bool) -> CmdResult<ImportResult> {
+    if IMPORT_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("An import is already running.".into());
+    }
+    /// Marks the import finished however the work ends (even on a panic).
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            *IMPORT_PROGRESS.lock().unwrap() = None;
+            IMPORT_RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    let running = Running;
     let lib = state(&app).settings.lock().unwrap().clips_dir.clone();
     let app2 = app.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
+    IMPORT_CANCEL.store(false, Ordering::Relaxed);
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<ImportResult, String> {
+        let _running = running;
+        let _ = std::fs::create_dir_all(&lib);
+        clips::remove_unfinished_imports(&lib);
         let plan = clips::import_plan(&source, &lib);
-        let mut res = ImportResult { imported: 0, failed: Vec::new() };
-        for (k, (file, folder, _)) in plan.iter().enumerate() {
+        let room = |need: u64| clips::free_space(&lib).is_none_or(|f| f >= need.saturating_add(IMPORT_HEADROOM));
+        let need = clips::import_needs(&plan, &lib, copy);
+        if !room(need) {
+            return Err(format!("Not enough free space: the import needs {:.1} GB, plus {} GB kept free for recording.", need as f64 / 1e9, IMPORT_HEADROOM >> 30));
+        }
+        let mut res = ImportResult { imported: 0, failed: Vec::new(), left: 0, stopped: None };
+        let mut shown = Instant::now();
+        for (k, (file, folder, size)) in plan.iter().enumerate() {
+            *IMPORT_PROGRESS.lock().unwrap() = Some((k, plan.len()));
             let _ = app2.emit("import-progress", (k, plan.len()));
-            match clips::import_one(file, &lib, folder, copy) {
+            // Imported clips show up in the Library as they arrive (at most once a second).
+            if shown.elapsed() > Duration::from_secs(1) {
+                shown = Instant::now();
+                let _ = app2.emit("library-changed", ());
+            }
+            // Re-checked per clip: something else (recording, another app) may be filling the drive.
+            let needs = if copy || !clips::same_drive(file, &lib) { *size } else { 0 };
+            if IMPORT_CANCEL.load(Ordering::Relaxed) || !room(needs) {
+                res.stopped = Some(if IMPORT_CANCEL.load(Ordering::Relaxed) { "cancelled" } else { "space" });
+                res.left = plan.len() - k;
+                break;
+            }
+            match clips::import_one(file, &lib, folder, copy, &IMPORT_CANCEL) {
                 Ok(_) => res.imported += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    res.stopped = Some("cancelled");
+                    res.left = plan.len() - k;
+                    break;
+                }
                 Err(e) => res.failed.push(format!("{}: {e}", file.display())),
             }
         }
-        klog!("[import] {} from {} ({} failed)", res.imported, source.display(), res.failed.len());
-        res
+        klog!("[import] {} from {} ({} failed, {} left, stopped: {:?})", res.imported, source.display(), res.failed.len(), res.left, res.stopped);
+        Ok(res)
     })
     .await
-    .map_err(err)?;
+    .map_err(err)??;
     let _ = app.emit("library-changed", ());
+    let _ = app.emit("import-finished", &res);
     Ok(res)
 }
 
@@ -1160,6 +1325,9 @@ async fn check_update(app: AppHandle) -> CmdResult<updates::Update> {
 /// it again), and closes Klipno.
 #[tauri::command]
 async fn install_update(app: AppHandle, setup_url: String, checksum_url: String) -> CmdResult<()> {
+    if IMPORT_RUNNING.load(Ordering::SeqCst) {
+        return Err("Clips are being imported. Stop the import or let it finish, then update.".into());
+    }
     tauri::async_runtime::spawn_blocking(move || updates::install(&setup_url, &checksum_url)).await.map_err(err)?.map_err(err)?;
     klog!("[update] installer started; closing");
     app.exit(0);
@@ -1256,8 +1424,21 @@ fn open_clips_folder(st: State<AppState>) -> CmdResult<()> {
 }
 
 #[tauri::command]
-async fn export_clip(app: AppHandle, request: editor::ExportRequest) -> CmdResult<PathBuf> {
+async fn export_clip(app: AppHandle, mut request: editor::ExportRequest) -> CmdResult<PathBuf> {
     let t = tools(&app)?;
+    {
+        // A clip in a linked folder belongs to another app: edits made here go into Klipno's own
+        // folder (same game folder), and its file is never replaced.
+        let s = state(&app).settings.lock().unwrap().clone();
+        if !request.input.starts_with(&s.clips_dir) {
+            if let Some(game) = s.linked_folders.iter().find_map(|l| clips::linked_game_folder(l, &request.input)) {
+                if request.replace_original {
+                    return Err("This clip is in another app's folder, so Klipno won't overwrite it. Save it as a copy instead.".into());
+                }
+                request.out_dir = Some(if s.organize_by_app { s.clips_dir.join(clips::sanitize_name(&game)) } else { s.clips_dir.clone() });
+            }
+        }
+    }
     let (backend, codec) = {
         let s = state(&app).settings.lock().unwrap().clone();
         (ffmpeg::resolve_backend(&s.encoder, &t), if s.codec == "av1" || s.codec == "hevc" { s.codec } else { "h264".into() })
@@ -1418,6 +1599,16 @@ async fn mic_test_render(app: AppHandle, params: micfx::MicParams) -> CmdResult<
     .await
     .map_err(err)?
     .map_err(err)
+}
+
+/// Opens a folder in Explorer (to check it before importing). Folders only: never runs a file.
+#[tauri::command]
+fn open_folder(path: PathBuf) -> CmdResult<()> {
+    if !path.is_dir() {
+        return Err("That folder doesn't exist".into());
+    }
+    std::process::Command::new("explorer").arg(path).spawn().map_err(err)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1624,6 +1815,11 @@ pub fn run() {
             delete_project,
             import_scan,
             import_clips,
+            cancel_import,
+            import_status,
+            cleanup_preview,
+            link_folder,
+            open_folder,
             import_sources,
             get_settings,
             save_settings,
@@ -1680,6 +1876,7 @@ pub fn run() {
 
     app.run(|app, ev| {
         if let RunEvent::Exit = ev {
+            stop_import_and_wait();
             if let Some(st) = app.try_state::<AppState>() {
                 st.recorder.lock().unwrap().stop();
             }

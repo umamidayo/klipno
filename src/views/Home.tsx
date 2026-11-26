@@ -49,6 +49,8 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
 
   // Patch notes for versions newer than the last one dismissed.
   const unseen = seen === null || !appVersion ? [] : CHANGELOG.filter((r) => newer(r.version, seen) && !newer(r.version, appVersion));
+  // After "Got it", this version's notes stay as a small card that reopens the full list.
+  const current = seen === null || !appVersion ? undefined : CHANGELOG.find((r) => !newer(r.version, appVersion));
   const dismissNotes = async () => {
     try {
       const s = await api.getSettings();
@@ -75,7 +77,7 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
         )}
       </header>
 
-      {unseen.length > 0 && (
+      {unseen.length > 0 ? (
         <section className="home-card notes">
           <div className="notes-head">
             <span className="notes-badge">{t("New in {version}", { version: unseen[0].version })}</span>
@@ -95,6 +97,16 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
             <button className="btn primary small" onClick={dismissNotes}>{t("Got it")}</button>
           </div>
         </section>
+      ) : (
+        current && (
+          <section className="home-card notes">
+            <div className="notes-head">
+              <span className="notes-badge">{current.version}</span>
+              <h2>{current.headline}</h2>
+              <button className="btn ghost small" onClick={() => setNotesOpen(true)}>{t("All patch notes")}</button>
+            </div>
+          </section>
+        )
       )}
 
       <section className="home-section">

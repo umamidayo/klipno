@@ -23,6 +23,29 @@ pub struct Clip {
     pub modified: u64,
     /// Starred by the user: shown first in favorites, never removed by automatic cleanup.
     pub favorite: bool,
+    /// In a linked folder (another app's clips, shown in place): never removed by automatic cleanup.
+    pub linked: bool,
+}
+
+/// Clips in a linked folder. Sub-folders become the game folder, like in the library; loose
+/// clips go under the folder's own name.
+pub fn list_linked(dir: &Path) -> Vec<Clip> {
+    let own = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Linked".into());
+    let mut out = Vec::new();
+    walk(dir, dir, 0, &mut out);
+    for c in &mut out {
+        c.linked = true;
+        c.folder = linked_game_folder(dir, &c.path).unwrap_or_else(|| own.clone());
+    }
+    out
+}
+
+/// The game folder of a clip in linked folder `dir`: its first sub-folder, or the folder's own
+/// name for loose clips. None if `file` isn't in `dir`.
+pub fn linked_game_folder(dir: &Path, file: &Path) -> Option<String> {
+    let rel = file.parent()?.strip_prefix(dir).ok()?;
+    let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    first.or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
 pub fn list(root: &Path) -> Vec<Clip> {
@@ -62,6 +85,7 @@ fn walk(root: &Path, dir: &Path, depth: u32, out: &mut Vec<Clip>) {
             size: md.len(),
             modified: md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0),
             favorite: false,
+            linked: false,
             path: p,
         });
     }
@@ -122,12 +146,35 @@ pub struct ClipMeta {
 }
 
 /// Probed media info, cached next to the thumbnails (so stats over the whole library stay cheap).
+/// At most a few probe/thumbnail jobs at once: scrolling a big library would otherwise start
+/// hundreds of FFmpeg processes together and stall the PC. The rest wait their turn.
+static JOBS: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+const MAX_JOBS: usize = 4;
+struct JobSlot;
+fn job_slot() -> JobSlot {
+    let (m, c) = &JOBS;
+    let mut n = m.lock().unwrap();
+    while *n >= MAX_JOBS {
+        n = c.wait(n).unwrap();
+    }
+    *n += 1;
+    JobSlot
+}
+impl Drop for JobSlot {
+    fn drop(&mut self) {
+        let (m, c) = &JOBS;
+        *m.lock().unwrap() -= 1;
+        c.notify_one();
+    }
+}
+
 pub fn info(tools: &Tools, cache: &Path, path: &Path) -> Result<MediaInfo> {
     std::fs::create_dir_all(cache)?;
     let info_path = cache.join(format!("{}.json", cache_key(path)));
     if let Some(i) = std::fs::read(&info_path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         return Ok(i);
     }
+    let _slot = job_slot();
     let i = ffmpeg::probe(&tools.ffprobe, path)?;
     let _ = std::fs::write(&info_path, serde_json::to_vec(&i)?);
     Ok(i)
@@ -138,6 +185,7 @@ pub fn meta(tools: &Tools, cache: &Path, path: &Path) -> Result<ClipMeta> {
     let key = cache_key(path);
     let thumb = cache.join(format!("{key}.jpg"));
     if !thumb.exists() {
+        let _slot = job_slot();
         let at = (info.duration * 0.25).min(2.0).to_string();
         let _ = ffmpeg::command(&tools.ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-y", "-ss", &at, "-i"])
@@ -292,9 +340,15 @@ pub fn import_plan(src: &Path, library: &Path) -> Vec<(PathBuf, String, u64)> {
     out
 }
 
+/// Suffix of a copy still being written. A clip only gets its real name once it's complete, so
+/// stopping (or Klipno being killed) never leaves a half-copied clip in the library.
+pub const PART_EXT: &str = "klipno-part";
+
 /// Moves (or copies) `file` into `library/folder`, never overwriting, keeping its date so it
 /// sorts where it belongs. A move across drives is a copy, then the original is deleted.
-pub fn import_one(file: &Path, library: &Path, folder: &str, copy: bool) -> std::io::Result<PathBuf> {
+/// `cancel` stops a copy midway: the unfinished copy is removed and the original is untouched
+/// (error kind `Interrupted`).
+pub fn import_one(file: &Path, library: &Path, folder: &str, copy: bool, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<PathBuf> {
     let dir = library.join(folder);
     std::fs::create_dir_all(&dir)?;
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into());
@@ -303,15 +357,77 @@ pub fn import_one(file: &Path, library: &Path, folder: &str, copy: bool) -> std:
     if !copy && std::fs::rename(file, &target).is_ok() {
         return Ok(target);
     }
-    std::fs::copy(file, &target)?;
+    let part = target.with_extension(format!("{ext}.{PART_EXT}"));
+    if let Err(e) = copy_cancellable(file, &part, cancel) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
     if let Ok(t) = std::fs::metadata(file).and_then(|m| m.modified()) {
-        let _ = std::fs::File::options().write(true).open(&target).and_then(|f| f.set_modified(t));
+        let _ = std::fs::File::options().write(true).open(&part).and_then(|f| f.set_modified(t));
+    }
+    if let Err(e) = std::fs::rename(&part, &target) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
     }
     if !copy {
         // The copy is complete; if the original can't be deleted it's just left in place.
         let _ = std::fs::remove_file(file);
     }
     Ok(target)
+}
+
+/// `std::fs::copy` in chunks, checking `cancel` between them.
+fn copy_cancellable(from: &Path, to: &Path, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::File::create(to)?;
+    let mut buf = vec![0u8; 4 << 20];
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "import stopped"));
+        }
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n])?;
+    }
+    dst.sync_all()
+}
+
+/// Copies an earlier import left unfinished (Klipno closed mid-copy), in the library and its folders.
+pub fn remove_unfinished_imports(library: &Path) {
+    let dirs = std::iter::once(library.to_path_buf()).chain(std::fs::read_dir(library).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+    for d in dirs {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if e.path().extension().is_some_and(|x| x == PART_EXT) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Free bytes on the drive holding `path` (None if unknown).
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the other outputs may be null.
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+/// Whether two paths are on the same drive, so a move is a rename that needs no space.
+// shortcut: compares drive letters / UNC shares, so a drive mounted in a folder counts as the
+// one it's mounted on (it then asks for space it might not need); use GetVolumePathNameW if that matters.
+pub fn same_drive(a: &Path, b: &Path) -> bool {
+    let root = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).components().next().map(|c| c.as_os_str().to_ascii_lowercase());
+    root(a).is_some() && root(a) == root(b)
+}
+
+/// Bytes the library's drive needs for an import: everything for a copy, nothing for a move on the same drive.
+pub fn import_needs(plan: &[(PathBuf, String, u64)], library: &Path, copy: bool) -> u64 {
+    plan.iter().filter(|(f, ..)| copy || !same_drive(f, library)).map(|p| p.2).sum()
 }
 
 /// Returns `dir/stem.ext`, or `dir/stem (2).ext`, ... if it already exists.
@@ -340,6 +456,50 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn linked_folder_clips_group_by_game_and_stay_marked() {
+        let dir = std::env::temp_dir().join(format!("klipno_linked_test_{}", std::process::id())).join("Medal");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Valorant").join("2026")).unwrap();
+        std::fs::write(dir.join("Valorant").join("a.mp4"), b"x").unwrap();
+        std::fs::write(dir.join("Valorant").join("2026").join("b.mp4"), b"x").unwrap();
+        std::fs::write(dir.join("loose.mp4"), b"x").unwrap();
+        let mut got: Vec<(String, String, bool)> = super::list_linked(&dir).into_iter().map(|c| (c.name, c.folder, c.linked)).collect();
+        got.sort();
+        assert_eq!(got, vec![("a".into(), "Valorant".into(), true), ("b".into(), "Valorant".into(), true), ("loose".into(), "Medal".into(), true)]);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn stopped_import_leaves_no_clip_and_keeps_the_original() {
+        use std::sync::atomic::AtomicBool;
+        let tmp = std::env::temp_dir().join(format!("klipno_import_stop_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (src, lib) = (tmp.join("src"), tmp.join("lib"));
+        std::fs::create_dir_all(&src).unwrap();
+        let file = src.join("a.mp4");
+        std::fs::write(&file, vec![7u8; 9 << 20]).unwrap();
+
+        let stop = AtomicBool::new(true);
+        // A copy (also how a move across drives starts) stopped midway.
+        let e = super::import_one(&file, &lib, "Game", true, &stop).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::Interrupted);
+        assert!(file.exists(), "original kept");
+        assert_eq!(std::fs::read_dir(lib.join("Game")).unwrap().count(), 0, "no clip or part file left");
+
+        // A real move across "drives" (copy path) completes and removes the original.
+        let go = AtomicBool::new(false);
+        let out = super::import_one(&file, &lib, "Game", true, &go).unwrap();
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), 9 << 20);
+        assert!(file.exists(), "copy keeps the original");
+
+        std::fs::write(lib.join("Game").join("b.mp4.klipno-part"), b"x").unwrap();
+        super::remove_unfinished_imports(&lib);
+        assert!(!lib.join("Game").join("b.mp4.klipno-part").exists());
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     use super::*;
 
     fn clip(name: &str, size_mb: u64, age_days: u64, now: u64) -> Clip {
@@ -350,6 +510,7 @@ mod tests {
             size: size_mb * 1024 * 1024,
             modified: now - age_days * 86_400_000,
             favorite: false,
+            linked: false,
         }
     }
 
@@ -373,10 +534,10 @@ mod tests {
         let names: Vec<_> = plan.iter().map(|(p, f, _)| (p.file_name().unwrap().to_string_lossy().into_owned(), f.clone())).collect();
         assert_eq!(names, [("ace.mp4".to_string(), "Valorant".to_string()), ("loose.mkv".into(), "Imported".into())]);
 
-        let moved = import_one(&plan[0].0, &lib, &plan[0].1, false).unwrap();
+        let moved = import_one(&plan[0].0, &lib, &plan[0].1, false, &Default::default()).unwrap();
         assert_eq!(moved, lib.join("Valorant").join("ace (2).mp4"), "never overwrites");
         assert!(!plan[0].0.exists(), "moved");
-        let copied = import_one(&plan[1].0, &lib, &plan[1].1, true).unwrap();
+        let copied = import_one(&plan[1].0, &lib, &plan[1].1, true, &Default::default()).unwrap();
         assert!(plan[1].0.exists(), "copy keeps the original");
         assert_eq!(std::fs::metadata(&copied).unwrap().modified().unwrap(), old, "keeps the date");
         let _ = std::fs::remove_dir_all(&root);

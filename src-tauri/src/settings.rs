@@ -47,9 +47,12 @@ pub struct Settings {
     /// Which output(s) "game audio" records: "" = the Windows default (follows changes),
     /// "*" = all outputs mixed, otherwise a device name.
     pub system_audio_device: String,
-    /// Delete the oldest clips (to the Recycle Bin) when they take more than this. 0 = off.
+    /// Size limit for Klipno's own clips. 0 = none. Clipping stops at the limit, unless
+    /// `auto_cleanup` frees room by removing the oldest clips.
     pub storage_limit_gb: f64,
-    /// Delete clips older than this many days. 0 = off.
+    /// Remove the oldest clips (to the Recycle Bin) to stay under the limit and the max age.
+    pub auto_cleanup: bool,
+    /// With `auto_cleanup`: remove clips older than this many days. 0 = off.
     pub max_clip_age_days: u32,
     pub hotkey: String,
     /// Show the on-screen "recording" / "clip saved" notification.
@@ -88,6 +91,9 @@ pub struct Settings {
     pub sound_folders: Vec<PathBuf>,
     /// UI language code ("en", "es", "ja", "ko", "th"); "" = follow Windows. Applied by the UI.
     pub language: String,
+    /// Other apps' clip folders shown in the Library where they are: never copied, moved or
+    /// cleaned up by Klipno.
+    pub linked_folders: Vec<PathBuf>,
 }
 
 /// A user-made theme: a name and colour tokens (see `src/lib/theme.ts`).
@@ -131,6 +137,7 @@ impl Default for Settings {
             system_volume: 1.0,
             system_audio_device: String::new(),
             storage_limit_gb: 0.0,
+            auto_cleanup: false,
             max_clip_age_days: 0,
             // Alt+F10 is taken by NVIDIA Instant Replay on most GeForce machines.
             hotkey: "Alt+F8".into(),
@@ -154,6 +161,7 @@ impl Default for Settings {
             last_seen_version: String::new(),
             sound_folders: Vec::new(),
             language: String::new(),
+            linked_folders: Vec::new(),
         }
     }
 }
@@ -167,6 +175,10 @@ impl Settings {
                 // Settings saved before the welcome flow existed belong to people already set up.
                 if !s.contains("\"onboarded\"") {
                     v.onboarded = true;
+                }
+                // Limits set before the switch existed always cleaned up: keep doing that.
+                if !s.contains("\"autoCleanup\"") {
+                    v.auto_cleanup = v.storage_limit_gb > 0.0 || v.max_clip_age_days > 0;
                 }
                 Some(v)
             })

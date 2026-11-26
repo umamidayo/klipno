@@ -6,6 +6,7 @@ import { useConfirm } from "../components/Confirm";
 import { ImportClips } from "../components/ImportClips";
 import type { ToastApi } from "../components/Toasts";
 import { lang, t, tx } from "../lib/i18n";
+import { usePaged } from "../lib/paging";
 
 interface Props {
   version: number;
@@ -112,6 +113,12 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
     };
     return list.sort(by[filters.sort]);
   }, [clips, filters, query]);
+  const groups = useMemo(
+    () => (filters.sort === "newest" || filters.sort === "oldest" ? groupByDay(visible) : [{ key: "all", label: "", clips: visible }]),
+    [visible, filters.sort],
+  );
+  const indexOf = useMemo(() => new Map(visible.map((c, i) => [c, i])), [visible]);
+  const paged = usePaged(visible, 120, `${JSON.stringify(filters)}|${query}`);
   const filtered = filters.game !== "*" || filters.date !== "any" || filters.size !== "any" || filters.fav;
 
   // Drop selections that are no longer visible (deleted, filtered out).
@@ -285,10 +292,15 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
           <button className="btn ghost" onClick={() => { setQuery(""); setFilters({ ...DEFAULT_FILTERS, sort: filters.sort }); }}>{t("Clear search and filters")}</button>
         </div>
       ) : (
-        (filters.sort === "newest" || filters.sort === "oldest"
-          ? groupByDay(visible)
-          : [{ key: "all", label: "", clips: visible }]
-        ).map((g) => (
+        <>
+        {(() => {
+          // Only the first pages are drawn; the day headers still count the whole day.
+          let budget = paged.shown.length;
+          return groups.map((g) => {
+            if (budget <= 0) return null;
+            const part = g.clips.slice(0, budget);
+            budget -= part.length;
+            return (
           <section className="day-group" key={g.key}>
             {g.label && (
               <h2 className="day-head">
@@ -299,8 +311,8 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
               </h2>
             )}
             <div className="grid" style={{ "--card-min": `${DENSITY[density]}px` } as React.CSSProperties}>
-              {g.clips.map((c) => {
-                const i = visible.indexOf(c);
+              {part.map((c) => {
+                const i = indexOf.get(c) ?? -1;
                 return (
                   <ClipCard
                     key={c.path}
@@ -317,7 +329,11 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
               })}
             </div>
           </section>
-        ))
+            );
+          });
+        })()}
+        {paged.more && <div ref={paged.sentinel} className="load-more" />}
+        </>
       )}
 
       {(() => {

@@ -7,6 +7,7 @@ import { Icon } from "../components/Icon";
 import { MicTester } from "../components/MicTester";
 import { SoundTrimmer } from "../components/SoundTrimmer";
 import { PatchNotes } from "../components/PatchNotes";
+import { useConfirm } from "../components/Confirm";
 import logo from "../assets/klipno.svg";
 import { ACCENTS, applyTheme, PRESETS, resolveTheme, ThemeColors, TOKENS } from "../lib/theme";
 import type { ToastApi } from "../components/Toasts";
@@ -29,13 +30,12 @@ const QUALITY_INFO: Record<Settings["quality"], { title: string; text: string; m
   ultra: { title: "Ultra", text: "Near-lossless: even fast motion and fine textures stay crisp. About twice the size of High.", mbPerMin: 300 },
 };
 
-type Page = "general" | "appearance" | "video" | "audio" | "notifications" | "games" | "storage" | "about";
+type Page = "general" | "appearance" | "video" | "audio" | "games" | "storage" | "about";
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings" },
   { id: "appearance", label: "Appearance", icon: "palette" },
   { id: "video", label: "Video", icon: "monitor" },
   { id: "audio", label: "Audio", icon: "volume" },
-  { id: "notifications", label: "Notifications & sound", icon: "info" },
   { id: "games", label: "Games", icon: "gamepad" },
   { id: "storage", label: "Storage", icon: "folder" },
   { id: "about", label: "About", icon: "clip" },
@@ -46,6 +46,7 @@ export default function SettingsView({ status, toasts }: { status: Status | null
   const [saved, setSaved] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
 
   useEffect(() => {
     api.getSettings().then((s) => {
@@ -68,6 +69,20 @@ export default function SettingsView({ status, toasts }: { status: Status | null
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
 
   const save = async () => {
+    // New cleanup limits apply on save: say what goes to the Recycle Bin first.
+    if (draft.autoCleanup !== saved.autoCleanup || draft.storageLimitGb !== saved.storageLimitGb || draft.maxClipAgeDays !== saved.maxClipAgeDays) {
+      const p = await api.cleanupPreview(draft.autoCleanup, draft.storageLimitGb, draft.maxClipAgeDays).catch(() => null);
+      if (
+        p?.count &&
+        !(await confirm({
+          title: p.count === 1 ? t("Move 1 clip to the Recycle Bin?") : t("Move {n} clips to the Recycle Bin?", { n: p.count }),
+          body: t("Your new cleanup limits remove the oldest clips now ({size}). Favorites are kept, and you can restore clips from the Recycle Bin.", { size: fmtSize(p.bytes) }),
+          confirmLabel: t("Save and clean up"),
+          danger: true,
+        }))
+      )
+        return;
+    }
     setBusy(true);
     try {
       const s = await api.saveSettings(draft);
@@ -99,7 +114,6 @@ export default function SettingsView({ status, toasts }: { status: Status | null
         {page === "appearance" && <AppearancePage {...props} />}
         {page === "video" && <VideoPage {...props} />}
         {page === "audio" && <AudioPage {...props} />}
-        {page === "notifications" && <NotificationsPage {...props} />}
         {page === "games" && <GamesPage toasts={toasts} />}
         {page === "storage" && <StoragePage {...props} />}
         {page === "about" && <AboutPage {...props} />}
@@ -455,7 +469,8 @@ function bufferMb(s: Settings): number {
 
 // ---------------------------------------------------------------- Audio
 
-function AudioPage({ draft, saved, set }: PageProps) {
+function AudioPage(props: PageProps) {
+  const { draft, saved, set } = props;
   const [mics, setMics] = useState<string[]>([]);
   const [outputs, setOutputs] = useState<string[]>([]);
   useEffect(() => {
@@ -555,13 +570,12 @@ function AudioPage({ draft, saved, set }: PageProps) {
             </div>
           </>
         )}
-      </Section>
-
-      <Advanced>
         <Field label="Separate audio tracks" hint="Clips always have one track with game + mic mixed (what most players use). Turn this on to also keep game and mic as their own tracks, for video editors.">
           <Toggle value={draft.separateAudioTracks} onChange={(v) => set("separateAudioTracks", v)} />
         </Field>
-      </Advanced>
+      </Section>
+
+      <NotificationsPage {...props} />
     </>
   );
 }
@@ -571,8 +585,7 @@ function AudioPage({ draft, saved, set }: PageProps) {
 function NotificationsPage({ draft, saved, set, toasts }: PageProps) {
   return (
     <>
-      <PageHeader title="Notifications & sound" desc="How Klipno lets you know it's recording and that a clip was saved." />
-      <Section>
+      <Section title="Notifications & sound" desc="How Klipno lets you know it's recording and that a clip was saved.">
         <Field label="Clip sound" hint="Plays the moment you press the hotkey. It's never recorded into the clip.">
           <Toggle value={draft.playSoundOnSave} onChange={(v) => set("playSoundOnSave", v)} />
         </Field>
@@ -865,12 +878,28 @@ function AddGameDialog({ games, onPick, onBrowse, onClose }: { games: Game[]; on
 function StoragePage({ draft, set }: PageProps) {
   const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null);
   useEffect(() => {
-    api.listClips().then((c) => setUsage({ count: c.length, bytes: c.reduce((s, x) => s + x.size, 0) }));
+    // Linked folders belong to other apps: they don't count toward the limit.
+    api.listClips().then((c) => {
+      const own = c.filter((x) => !x.linked);
+      setUsage({ count: own.length, bytes: own.reduce((s, x) => s + x.size, 0) });
+    });
   }, []);
   const limitBytes = draft.storageLimitGb * 1024 ** 3;
+  // What saving these limits would remove right away, re-asked as they change.
+  const [preview, setPreview] = useState<{ count: number; bytes: number; free: number | null } | null>(null);
+  useEffect(() => {
+    const id = setTimeout(() => api.cleanupPreview(draft.autoCleanup, draft.storageLimitGb, draft.maxClipAgeDays).then(setPreview, () => setPreview(null)), 250);
+    return () => clearTimeout(id);
+  }, [draft.autoCleanup, draft.storageLimitGb, draft.maxClipAgeDays]);
+  /** Turning the limit on starts above what the clips use now (next 50 GB), so nothing goes at once. */
+  const toggleLimit = (on: boolean) => set("storageLimitGb", on ? Math.max(50, Math.ceil(((usage?.bytes ?? 0) / 1024 ** 3 + 1) / 50) * 50) : 0);
   const browse = async () => {
     const dir = await open({ directory: true, defaultPath: draft.clipsDir });
     if (typeof dir === "string") set("clipsDir", dir);
+  };
+  const addLinked = async () => {
+    const dir = await open({ directory: true });
+    if (typeof dir === "string" && !draft.linkedFolders.includes(dir)) set("linkedFolders", [...draft.linkedFolders, dir]);
   };
 
   return (
@@ -882,6 +911,7 @@ function StoragePage({ draft, set }: PageProps) {
             <strong>{fmtSize(usage.bytes)}</strong>
             <span className="muted"> {usage.count === 1 ? t("used by 1 clip") : t("used by {n} clips", { n: usage.count })}</span>
             {draft.storageLimitGb > 0 && <span className="muted"> {t("of {n} GB", { n: draft.storageLimitGb })}</span>}
+            {preview?.free != null && <span className="muted"> · {t("{size} free on this drive", { size: fmtSize(preview.free) })}</span>}
           </div>
           {draft.storageLimitGb > 0 && (
             <div className="usage-bar">
@@ -901,23 +931,48 @@ function StoragePage({ draft, set }: PageProps) {
         <Field label="Sort clips into game folders" hint="Each clip goes in a folder named after the game.">
           <Toggle value={draft.organizeByApp} onChange={(v) => set("organizeByApp", v)} />
         </Field>
+        <Field label="Linked folders" hint="Clips in these folders show in the Library where they are. Klipno never copies, moves or cleans them up. Add more from Library → Import.">
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end" }}>
+              {draft.linkedFolders.length === 0 && <span className="muted small">{t("No linked folders yet.")}</span>}
+              {draft.linkedFolders.map((f) => (
+                <div className="row" key={f}>
+                  <span className="mono small">{f}</span>
+                  <button className="icon-btn" title={t("Remove from the Library (the clips stay where they are)")} onClick={() => set("linkedFolders", draft.linkedFolders.filter((x) => x !== f))}>
+                    <Icon name="x" />
+                  </button>
+                </div>
+              ))}
+              <button className="btn ghost" onClick={addLinked}><Icon name="folder" /> {t("Add folder")}</button>
+            </div>
+          </Field>
       </Section>
-      <Section title="Automatic cleanup" desc="Off unless you set a limit. Old clips go to the Recycle Bin, so you can still restore them.">
-        <Field label="Keep clips under">
+      <Section title="Storage limit" desc="Keeps your clips folder from filling your drive.">
+        <Field
+          label="Limit the clips folder size"
+          hint={draft.autoCleanup ? "When your clips go over this size, the oldest are removed first." : "When your clips reach this size, Klipno stops saving new ones until you remove some in the Library."}
+        >
           <div className="row">
-            <input
-              className="num"
-              type="number"
-              min={0}
-              step={5}
-              value={draft.storageLimitGb || ""}
-              placeholder={t("No limit")}
-              onChange={(e) => set("storageLimitGb", Math.max(0, +e.target.value || 0))}
-            />
-            <span className="unit">{t("GB (oldest clips are removed first)")}</span>
+            {draft.storageLimitGb > 0 && (
+              <>
+                <input
+                  className="num"
+                  type="number"
+                  min={1}
+                  step={10}
+                  value={draft.storageLimitGb}
+                  onChange={(e) => set("storageLimitGb", Math.max(1, +e.target.value || 1))}
+                />
+                <span className="unit">GB</span>
+              </>
+            )}
+            <Toggle value={draft.storageLimitGb > 0} onChange={toggleLimit} />
           </div>
         </Field>
-        <Field label="Remove clips older than">
+        <Field label="Remove old clips automatically" hint="Makes room by moving the oldest clips to the Recycle Bin, instead of stopping. Favorites are never removed.">
+          <Toggle value={draft.autoCleanup} onChange={(v) => set("autoCleanup", v)} />
+        </Field>
+        {draft.autoCleanup && (
+          <Field label="Remove clips older than">
           <select value={draft.maxClipAgeDays} onChange={(e) => set("maxClipAgeDays", +e.target.value)}>
             <option value={0}>{t("Never")}</option>
             <option value={7}>{t("1 week")}</option>
@@ -926,6 +981,17 @@ function StoragePage({ draft, set }: PageProps) {
             <option value={365}>{t("1 year")}</option>
           </select>
         </Field>
+        )}
+        {!!preview?.count && (
+          <div className="set-field block">
+            <span className="ex-warn">
+              <Icon name="alert" size={14} />
+              {preview.count === 1
+                ? t("Saving moves 1 clip ({size}) to the Recycle Bin now.", { size: fmtSize(preview.bytes) })
+                : t("Saving moves {n} clips ({size}) to the Recycle Bin now.", { n: preview.count, size: fmtSize(preview.bytes) })}
+            </span>
+          </div>
+        )}
       </Section>
     </>
   );

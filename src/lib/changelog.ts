@@ -9,6 +9,33 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.9.2",
+    date: "2026-11-26",
+    headline: "A storage limit that never deletes clips unless you ask",
+    notes: [
+      { title: "Storage limit", text: "Set a size limit for your clips folder in Settings → Storage. When your clips reach it, Klipno stops saving new ones and tells you, so you can remove clips yourself in the Library." },
+      { title: "Automatic cleanup is optional", text: "Turn on \"Remove old clips automatically\" to make room by moving the oldest clips to the Recycle Bin instead. Favorites are never removed, and Klipno asks first before saving limits that would remove clips right away. If you had a limit before, cleanup stays on." },
+      { title: "Linked folders in Settings", text: "Settings → Storage always lists the folders you keep in place, with a button to add one and an ✕ to remove one from the Library (the clips stay where they are)." },
+      { title: "Settings tidied up", text: "Notifications & sound now live under Audio, and \"Separate audio tracks\" sits with the microphone settings." },
+      { title: "Patch notes", text: "After you close the patch notes on Home, a small card stays so you can open them again. The full patch notes window now fits in the app window." },
+    ],
+  },
+  {
+    version: "0.9.1",
+    date: "2026-11-26",
+    headline: "Safer clip imports, and a way to keep clips where they are",
+    notes: [
+      { title: "Confirm before importing", text: "Importing now asks first and shows exactly what will happen: where the clips come from and go to, how many there are, how big they are, which folders they go into and how much space they'll use." },
+      { title: "Import in the background", text: "Keep using Klipno while clips import: progress shows in the top bar and imported clips appear in the Library as they arrive. Automatic cleanup waits until the import is done." },
+      { title: "Stop an import", text: "Stop an import any time from the top bar. It stops safely: the clip being copied is discarded and its original stays where it was, so no clip is ever left half-copied. Quitting or updating Klipno mid-import stops it the same safe way." },
+      { title: "Enough space first", text: "Before importing, Klipno checks there's room on the drive (keeping 2 GB free for recording) and won't start if the clips don't fit. If the drive fills up during an import, it stops cleanly instead of failing on every clip." },
+      { title: "Keep in place", text: "A new import option shows another app's clips in your Library right where they are: nothing is copied or moved, and automatic cleanup never deletes them. Remove the folder any time from Settings → Storage." },
+      { title: "Edits of those clips", text: "Editing a clip from a linked folder saves the result in your Klipno folder, and the other app's file is never overwritten." },
+      { title: "Faster with big libraries", text: "The Library and the editor's media panel draw clips as you scroll instead of all at once, thumbnails load only when they come into view, and only a few are made at a time, so libraries with thousands of clips stay quick." },
+      { title: "Check before importing", text: "Each folder in the import window has an Open folder button, so you can make sure it's the right one." },
+    ],
+  },
+  {
     version: "0.9.0",
     date: "2026-11-26",
     headline: "Klipno in Spanish, Japanese, Korean and Thai",

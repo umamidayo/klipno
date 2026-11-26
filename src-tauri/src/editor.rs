@@ -40,6 +40,9 @@ pub struct ExportRequest {
     /// Replace the original file (it goes to the Recycle Bin) instead of saving a copy.
     #[serde(default)]
     pub replace_original: bool,
+    /// Where a new file goes instead of next to the original (set by Klipno, not the UI).
+    #[serde(skip)]
+    pub out_dir: Option<PathBuf>,
 }
 
 impl ExportRequest {
@@ -73,6 +76,8 @@ pub fn export(tools: &Tools, backend: &str, codec: &str, req: &ExportRequest, pr
     let out = if req.replace_original {
         unique_path(dir, &format!("{} (saving)", req.input.file_stem().unwrap_or_default().to_string_lossy()), "mp4")
     } else {
+        let dir = req.out_dir.as_deref().unwrap_or(dir);
+        std::fs::create_dir_all(dir)?;
         unique_path(dir, &stem, "mp4")
     };
     let total: f64 = segs.iter().map(|r| r.end - r.start).sum::<f64>() / req.speed.clamp(0.25, 4.0);
@@ -327,6 +332,7 @@ mod tests {
             segments: vec![Range { start: 0.5, end: 2.0 }, Range { start: 3.0, end: 5.0 }],
             speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
             output_height: 0, mode: "fast".into(), name: Some("probe fast".into()), target_mb: None, replace_original: false,
+            out_dir: None,
         };
         let fast = export(&tools, "nvenc", "h264", &base, |_| {}).unwrap();
         let precise_req = ExportRequest {
@@ -369,7 +375,7 @@ mod size_tests {
             input: input.clone(),
             segments: vec![Range { start: 0.0, end: 30.0 }],
             speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
-            output_height: 0, mode: "precise".into(), name: None, target_mb: Some(10.0), replace_original: false,
+            output_height: 0, mode: "precise".into(), name: None, target_mb: Some(10.0), replace_original: false, out_dir: None,
         };
         let t = std::time::Instant::now();
         let out = export(&tools, "nvenc", "h264", &req, |_| {}).unwrap();
@@ -407,7 +413,7 @@ mod replace_tests {
             input: input.clone(),
             segments: vec![Range { start: 1.0, end: 3.0 }],
             speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
-            output_height: 0, mode: "precise".into(), name: None, target_mb: None, replace_original: true,
+            output_height: 0, mode: "precise".into(), name: None, target_mb: None, replace_original: true, out_dir: None,
         };
         let out = export(&tools, "nvenc", "h264", &req, |_| {}).unwrap();
         let files: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();

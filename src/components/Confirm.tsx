@@ -5,6 +5,8 @@ import { t } from "../lib/i18n";
 export interface ConfirmOptions {
   title: string;
   body?: string;
+  /** Label / value rows shown under the body (e.g. what an import will do). */
+  details?: [string, string][];
   confirmLabel?: string;
   cancelLabel?: string;
   /** Red confirm button (deleting, discarding). */
@@ -60,6 +62,16 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             <div className="modal-text">
               <h2 id="confirm-title">{current.title}</h2>
               {current.body && <p className="muted">{current.body}</p>}
+              {current.details && (
+                <dl className="confirm-details">
+                  {current.details.map(([k, v]) => (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd>{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
             </div>
             <div className="modal-actions">
               <button className="btn ghost" onClick={() => close(false)}>{current.cancelLabel ?? t("Cancel")}</button>

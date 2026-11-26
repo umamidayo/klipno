@@ -375,11 +375,16 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
                 </button>
                 {saveMenu && (
                   <div className="menu up">
-                    <button className="menu-item" onClick={() => doExport({ replace: true })} disabled={!dirty}>
-                      <Icon name="edit" size={18} />
-                      <span><strong>{t("Overwrite original")}</strong><small>{t("Replace this clip with the edit")}</small></span>
-                    </button>
-                    <div className="menu-sep" />
+                    {/* A linked folder's clip belongs to another app: it's never overwritten. */}
+                    {!clip.linked && (
+                      <>
+                        <button className="menu-item" onClick={() => doExport({ replace: true })} disabled={!dirty}>
+                          <Icon name="edit" size={18} />
+                          <span><strong>{t("Overwrite original")}</strong><small>{t("Replace this clip with the edit")}</small></span>
+                        </button>
+                        <div className="menu-sep" />
+                      </>
+                    )}
                     <div className="menu-label">{t("Compress to fit")}</div>
                     {SIZE_TARGETS.map((mb) => (
                       <button key={mb} className="menu-item" onClick={() => doExport({ targetMb: mb })}>
@@ -449,7 +454,7 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
             <section>
               <h3>{t("File name")}</h3>
               <input className="block-input" value={exportName} onChange={(e) => setExportName(e.target.value)} />
-              <p className="muted small">{t("Saved as a new file next to the original. The original is never changed.")}</p>
+              <p className="muted small">{clip.linked ? t("Saved as a new clip in your Klipno folder. The original is never changed.") : t("Saved as a new file next to the original. The original is never changed.")}</p>
             </section>
           </aside>
         )}

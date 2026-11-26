@@ -15,6 +15,7 @@ import { ModeMenu } from "./components/ModeMenu";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import logo from "./assets/klipno.svg";
 import { t } from "./lib/i18n";
+import { importToast, stopImport, useImport, watchImports } from "./lib/importJob";
 
 type View =
   | { name: "home" }
@@ -71,6 +72,10 @@ export default function App() {
     ];
     return () => un.forEach((p) => p.then((f) => f()));
   }, []);
+
+  // Imports run in the background; their result arrives as a toast wherever you are.
+  useEffect(() => watchImports((r) => toastRef.current.push(importToast(r))), []);
+  const importing = useImport();
 
   // Once per launch, after onboarding: quietly look for a newer Klipno and offer it.
   const checkedUpdate = useRef(false);
@@ -129,6 +134,15 @@ export default function App() {
           </button>
         </nav>
         <div className="spacer" data-tauri-drag-region />
+        {importing.progress && (
+          <div className="import-pill" title={t("Importing clips in the background")}>
+            <span className="spinner" />
+            <span>{importing.stopping ? t("Stopping…") : t("Importing {done} / {total}", { done: importing.progress[0], total: importing.progress[1] })}</span>
+            <button className="icon-btn" onClick={stopImport} disabled={importing.stopping} title={t("Stops safely: the clip being copied is discarded and its original stays where it was.")} aria-label={t("Stop")}>
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        )}
         <ModeMenu status={status} toasts={toasts} />
         <button className="btn primary" onClick={saveNow} disabled={!status?.running} title={status?.running ? t("Save the last few seconds") : t("Not recording right now")}>
           <Icon name="clip" /> {t("Save clip")}

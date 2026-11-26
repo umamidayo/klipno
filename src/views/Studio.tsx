@@ -70,6 +70,7 @@ import { Icon } from "../components/Icon";
 import { useConfirm } from "../components/Confirm";
 import type { ToastApi } from "../components/Toasts";
 import { lang, mark, t as tr } from "../lib/i18n";
+import { usePaged } from "../lib/paging";
 
 const STORE_KEY = "klipno.editProject";
 const NAME_KEY = "klipno.editName";
@@ -1502,6 +1503,7 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
   };
   const today = new Date().setHours(0, 0, 0, 0);
   const shownClips = source === "imported" ? [] : (clips ?? []).filter((c) => (source === "today" ? c.modified >= today : source === "favorites" ? c.favorite : true)).filter((c) => !q || c.name.toLowerCase().includes(q) || c.folder.toLowerCase().includes(q)).sort((a, b) => b.modified - a.modified);
+  const pagedClips = usePaged(shownClips, 60, `${source}|${q}`);
   const shownMedia = source === "all" || source === "imported" ? (media ?? []).filter((m) => !q || m.name.toLowerCase().includes(q)) : [];
   return (
     <>
@@ -1520,9 +1522,10 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
           const remove = () => api.removeMedia(m.path).then(onChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't remove that"), body: errText(e) }));
           return <MediaCard key={m.path} path={m.path} title={m.name} kind="media" missing={lib.missing.has(m.path)} onRemove={remove} onMenu={(e) => cardMenu(e, m.path, m.name, undefined, remove)} />;
         })}
-        {shownClips.map((c) => (
+        {pagedClips.shown.map((c) => (
           <MediaCard key={c.path} path={c.path} title={clipTitle(c)} clip={c} kind="clip" missing={lib.missing.has(c.path)} onMenu={(e) => cardMenu(e, c.path, clipTitle(c), c, () => deleteClip(c.path))} />
         ))}
+        {pagedClips.more && <div ref={pagedClips.sentinel} className="load-more" />}
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} entries={menu.entries} onClose={() => setMenu(null)} />}
     </>
@@ -1536,9 +1539,19 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
 function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { path: string; title: string; clip?: Clip; kind: "clip" | "media"; missing?: boolean; onRemove?: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const image = isImage(path);
   const [meta, setMeta] = useState<ClipMeta | null>(null);
+  // Thumbnails and details load once the card scrolls into view, not for the whole library at once.
+  const root = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
   useEffect(() => {
-    if (!image && !missing) (clip ? cachedClipMeta(clip) : api.clipMeta(path)).then(setMeta).catch(() => {});
-  }, [path, clip, image, missing]);
+    const el = root.current;
+    if (!el || seen) return;
+    const io = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && setSeen(true), { rootMargin: "300px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [seen]);
+  useEffect(() => {
+    if (seen && !image && !missing) (clip ? cachedClipMeta(clip) : api.clipMeta(path)).then(setMeta).catch(() => {});
+  }, [path, clip, image, missing, seen]);
   const thumb = image ? path : meta?.thumb ?? null;
   /** Where the pointer is across the picture (0..1) while hovering; the preview shows that moment. */
   const [scrub, setScrub] = useState<number | null>(null);
@@ -1552,7 +1565,7 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { pat
   const res = info && info.height > 0 ? `${info.height}p${info.fps >= 50 ? Math.round(info.fps) : ""}` : null;
   const when = clip ? new Date(clip.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : tr("Imported");
   return (
-    <div className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} title={`${title}\n${missing ? tr("Missing: the file isn't there anymore") : tr("Drag onto a track · move across the picture to preview · right-click for more")}`}>
+    <div ref={root} className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} title={`${title}\n${missing ? tr("Missing: the file isn't there anymore") : tr("Drag onto a track · move across the picture to preview · right-click for more")}`}>
       <div
         className="media-thumb"
         onMouseMove={(e) => {

@@ -477,7 +477,7 @@ html.overlay-root, html.overlay-root body, html.overlay-root #root { background:
 .block-input { width: 100%; }
 
 /* ---------- confirm dialog */
-.modal-backdrop { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: rgba(5, 6, 8, .6); backdrop-filter: blur(3px); animation: lb-fade .12s ease-out; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 200; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; background: rgba(5, 6, 8, .6); backdrop-filter: blur(3px); animation: lb-fade .12s ease-out; }
 .modal { width: min(440px, calc(100% - 40px)); display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; padding: 20px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--border-strong); box-shadow: 0 24px 70px var(--shadow); animation: lb-pop .14s ease-out; }
 .modal-icon { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: rgba(106, 166, 255, .15); color: var(--info); grid-row: span 2; }
 .modal-icon.danger { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
@@ -1163,6 +1163,16 @@ input:focus-visible, select:focus-visible { outline: none; }
 .import-src span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .import-src:hover { border-color: var(--border-strong); }
 .import-src.on { border-color: var(--accent); background: var(--accent-soft); }
+/* Sentinel that loads the next page of a long list when it scrolls near view. */
+.load-more { grid-column: 1 / -1; height: 1px; }
+.import-pill { display: inline-flex; align-items: center; gap: 8px; padding: 3px 4px 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); font-size: 12px; white-space: nowrap; margin-right: 8px; -webkit-app-region: no-drag; }
+.import-pill .spinner { width: 12px; height: 12px; }
+.confirm-details { display: grid; gap: 4px; margin: 10px 0 0; font-size: 12.5px; }
+.confirm-details > div { display: grid; grid-template-columns: 110px 1fr; gap: 8px; }
+.confirm-details dt { color: var(--text-3); }
+.confirm-details dd { margin: 0; overflow-wrap: anywhere; }
+.import-src-row { display: flex; align-items: center; gap: 6px; }
+.import-src-row .import-src { flex: 1; min-width: 0; }
 .import-summary { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; border-radius: 9px; background: var(--bg-2); }
 
 /* ---------- editor v7: selection, gestures, keyframes on the timeline, FX previews, saved edits */
