@@ -722,10 +722,6 @@ input:focus-visible, select:focus-visible { outline: none; }
 .home-empty > div { display: flex; flex-direction: column; gap: 4px; }
 .home-empty strong { color: var(--text); }
 
-.home-card.update { display: flex; align-items: center; gap: 14px; color: var(--text-2); }
-.home-card.update > div { flex: 1; display: flex; flex-direction: column; gap: 2px; }
-.home-card.update strong { color: var(--text); }
-.soon { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); color: var(--text-3); }
 @media (max-width: 860px) { .montage { grid-template-columns: repeat(2, 1fr); } .montage.n3 { grid-template-columns: 1fr 1fr; } }
 
 /* ---------- favorites */

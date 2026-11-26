@@ -9,6 +9,16 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.8.1",
+    date: "2026-11-26",
+    headline: "Push to talk and toggle fixes, and a mic test that tries your keys",
+    notes: [
+      { title: "Push to talk and toggle", text: "Middle-click keys now work. Push to talk and toggle keys are checked and logged more closely, to help track down keys that don't respond." },
+      { title: "Mic test", text: "Test push to talk and toggle in the mic test: the chip shows when your key lets the mic through, and a take plays back with your key presses applied." },
+      { title: "Home", text: "Removed the update card from Home. Update checks live in Settings → About." },
+    ],
+  },
+  {
     version: "0.8.0",
     date: "2026-11-26",
     headline: "Update checks, a cleaner microphone, text clips and easier imports",

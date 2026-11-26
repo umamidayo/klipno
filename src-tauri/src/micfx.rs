@@ -55,6 +55,8 @@ pub struct Levels {
     /// What ends up in the recording (dBFS).
     pub output_db: f32,
     pub gate_open: bool,
+    /// Push-to-talk / toggle: whether the bind currently lets the mic through.
+    pub bind_open: bool,
 }
 
 impl Meter {
@@ -62,13 +64,14 @@ impl Meter {
         slot.fetch_max(rms.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
-    pub fn take(&self) -> Levels {
+    pub fn take(&self, bind_open: bool) -> Levels {
         let read = |slot: &AtomicU32| to_db(f32::from_bits(slot.swap(0, Ordering::Relaxed)));
         Levels {
             input_db: read(&self.input),
             level_db: read(&self.detect),
             output_db: read(&self.output),
             gate_open: self.gate_open.load(Ordering::Relaxed),
+            bind_open,
         }
     }
 }
@@ -125,6 +128,8 @@ impl HighPass {
 
 pub struct MicProcessor {
     params: SharedParams,
+    /// False while a push-to-talk / toggle bind holds the mic closed.
+    pub bind_open: Arc<AtomicBool>,
     pub meter: Arc<Meter>,
     denoise: Box<DenoiseState<'static>>,
     hp: HighPass,
@@ -142,6 +147,7 @@ impl MicProcessor {
     pub fn new(params: SharedParams) -> Self {
         Self {
             params,
+            bind_open: Arc::new(AtomicBool::new(true)),
             meter: Arc::new(Meter::default()),
             denoise: DenoiseState::new(),
             hp: HighPass::new(80.0),
@@ -218,7 +224,7 @@ impl MicProcessor {
             self.open = true;
         }
         // Push-to-talk / toggle binds close the mic through the same click-free ramp.
-        let open = self.open && crate::micbind::MIC_OPEN.load(Ordering::Relaxed);
+        let open = self.open && self.bind_open.load(Ordering::Relaxed);
         self.meter.gate_open.store(open, Ordering::Relaxed);
 
         // Fast attack (~2 ms) so word onsets aren't clipped; smooth release (~60 ms) so the
@@ -258,12 +264,12 @@ mod tests {
         // -46 dBFS tone: below threshold -> silenced.
         m.process(&tone(440.0, 0.007, FRAME * 50), &mut out, None);
         assert!(to_db(rms(&out[FRAME * 40..])) < -80.0, "quiet signal leaked through");
-        assert!(!m.meter.take().gate_open);
+        assert!(!m.meter.take(true).gate_open);
         // -9 dBFS tone: opens.
         out.clear();
         m.process(&tone(440.0, 0.5, FRAME * 20), &mut out, None);
         assert!(to_db(rms(&out[FRAME * 5..])) > -12.0);
-        assert!(m.meter.take().gate_open);
+        assert!(m.meter.take(true).gate_open);
     }
 
     #[test]

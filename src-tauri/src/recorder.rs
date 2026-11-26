@@ -149,6 +149,8 @@ pub struct Recorder {
     pub last_error: Option<String>,
     /// Live mic processing parameters, shared with the running capture.
     pub mic_params: crate::micfx::SharedParams,
+    /// Push-to-talk / toggle state, written by `micbind` and read by the running capture.
+    pub mic_bind_open: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn log_tail(path: &Path) -> String {
@@ -177,6 +179,7 @@ impl Recorder {
             source: Source::Monitor(0),
             last_error: None,
             mic_params: std::sync::Arc::new(std::sync::RwLock::new(crate::micfx::MicParams::default())),
+            mic_bind_open: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
 
@@ -276,6 +279,7 @@ impl Recorder {
             mic: settings.mic_enabled,
             mic_device: settings.mic_device.clone(),
             mic_params: self.mic_params.clone(),
+            mic_bind_open: self.mic_bind_open.clone(),
         };
 
         // The shared clock origin, as an Instant (audio) and wall-clock microseconds (video).

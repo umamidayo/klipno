@@ -535,7 +535,13 @@ function AudioPage({ draft, set }: PageProps) {
               <Toggle value={draft.micHighPass} onChange={(v) => set("micHighPass", v)} />
             </Field>
             <div className="set-field block">
-              <MicTester device={draft.micDevice} params={micParamsOf(draft)} onThreshold={(db) => set("micGateThresholdDb", db)} />
+              <MicTester
+                device={draft.micDevice}
+                params={micParamsOf(draft)}
+                mode={draft.micMode}
+                keys={draft.micBinds}
+                onThreshold={(db) => set("micGateThresholdDb", db)}
+              />
             </div>
           </>
         )}

@@ -8,18 +8,29 @@ const pct = (db: number) => `${Math.max(0, Math.min(1, (db - MIN_DB) / -MIN_DB))
 /** The longest test take (the backend stops keeping audio after this). */
 const MAX_SECS = 300;
 
+/** The keybind chip's text: what the key does, and whether it lets the mic through right now. */
+function bindChip(mode: "push" | "toggle", keyCount: number, open: boolean): string {
+  if (keyCount === 0) return "Add a key above to test it";
+  if (mode === "push") return open ? "Key held: you're being recorded" : "Key released: mic is muted";
+  return open ? "Mic on (toggle)" : "Mic muted (toggle)";
+}
+
 interface Props {
   device: string;
   params: MicParams;
+  /** The mic keybind mode on screen ("always" | "push" | "toggle") and its keys. */
+  mode: "always" | "push" | "toggle";
+  keys: string[];
   onThreshold: (db: number) => void;
 }
 
 /**
  * Live mic meter, plus a test recording of any length. Playing it runs the recording through
  * the exact chain the recorder uses, with the settings on screen right now (even unsaved), so
- * you can change them and play the same take again to hear the difference.
+ * you can change them and play the same take again to hear the difference. Push-to-talk and
+ * toggle keys are live too: press them while testing and the take records what they let through.
  */
-export function MicTester({ device, params, onThreshold }: Props) {
+export function MicTester({ device, params, mode, keys, onThreshold }: Props) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<MicLevels | null>(null);
@@ -56,6 +67,14 @@ export function MicTester({ device, params, onThreshold }: Props) {
     if (running) api.micTestUpdate(JSON.parse(paramsKey));
   }, [running, paramsKey]);
 
+  // The keybind mode and keys on screen, so push-to-talk / toggle can be tested before saving.
+  // Empty key slots (still being added) are ignored.
+  const bindKeys = keys.filter((k) => k.trim() !== "");
+  const bindKey = JSON.stringify({ mode, keys: bindKeys });
+  useEffect(() => {
+    if (running) api.micTestBinds(mode, bindKeys);
+  }, [running, bindKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Changing the device restarts the test on the new one.
   const deviceRef = useRef(device);
   useEffect(() => {
@@ -66,7 +85,7 @@ export function MicTester({ device, params, onThreshold }: Props) {
   const start = async () => {
     setError(null);
     try {
-      await api.micTestStart(device, params);
+      await api.micTestStart(device, params, mode, bindKeys);
       setRunning(true);
     } catch (e) {
       setError(errText(e));
@@ -134,6 +153,7 @@ export function MicTester({ device, params, onThreshold }: Props) {
   };
 
   const gateOpen = levels?.gateOpen ?? false;
+  const bindOpen = levels?.bindOpen ?? true;
   return (
     <div className="mictest">
       <div className="mictest-head">
@@ -141,9 +161,12 @@ export function MicTester({ device, params, onThreshold }: Props) {
           <strong>Microphone test</strong>
           <small>
             {running
-              ? params.gate
-                ? "Talk normally, then stay quiet. Drag the red line just above the level you get when you're silent."
-                : "Talk normally to check your level."
+              ? [
+                  params.gate ? "Talk normally, then stay quiet. Drag the red line just above the level you get when you're silent." : "Talk normally to check your level.",
+                  mode === "push" ? "Hold your key to talk, and release it to mute." : mode === "toggle" ? "Press your key to mute or unmute." : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")
               : "Hear exactly what Klipno will record, using the settings above (even unsaved ones)."}
           </small>
         </div>
@@ -188,6 +211,12 @@ export function MicTester({ device, params, onThreshold }: Props) {
           </div>
 
           <div className="mictest-status">
+            {mode !== "always" && (
+              <span className={`gate-chip ${bindOpen ? "open" : ""}`}>
+                <span className="dot" />
+                {bindChip(mode, bindKeys.length, bindOpen)}
+              </span>
+            )}
             <span className={`gate-chip ${gateOpen ? "open" : ""}`}>
               <span className="dot" />
               {params.gate ? (gateOpen ? "Gate open: you're being recorded" : "Gate closed: mic is silent") : "Gate off: everything is recorded"}

@@ -142,6 +142,8 @@ export interface MicLevels {
   levelDb: number;
   outputDb: number;
   gateOpen: boolean;
+  /** Push-to-talk / toggle: whether the bind lets the mic through right now. */
+  bindOpen: boolean;
 }
 
 export const micParamsOf = (s: Settings): MicParams => ({
@@ -255,8 +257,10 @@ export const api = {
   updateGame: (exe: string, patch: { enabled?: boolean; name?: string }) => invoke<void>("update_game", { exe, ...patch }),
   removeGame: (exe: string) => invoke<void>("remove_game", { exe }),
   testOverlay: () => invoke<void>("test_overlay"),
-  micTestStart: (device: string, params: MicParams) => invoke<void>("mic_test_start", { device, params }),
+  micTestStart: (device: string, params: MicParams, mode: string, keys: string[]) => invoke<void>("mic_test_start", { device, params, mode, keys }),
   micTestUpdate: (params: MicParams) => invoke<void>("mic_test_update", { params }),
+  /** The push-to-talk / toggle mode and keys on screen, for the running test. */
+  micTestBinds: (mode: string, keys: string[]) => invoke<void>("mic_test_binds", { mode, keys }),
   micTestStop: () => invoke<void>("mic_test_stop"),
   micTestRecordStart: () => invoke<void>("mic_test_record_start"),
   /** Returns the take's length in seconds. */

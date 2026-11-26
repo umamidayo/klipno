@@ -1339,13 +1339,14 @@ fn remove_game(app: AppHandle, exe: String) {
 }
 
 #[tauri::command]
-async fn mic_test_start(app: AppHandle, device: String, params: micfx::MicParams) -> CmdResult<()> {
+async fn mic_test_start(app: AppHandle, device: String, params: micfx::MicParams, mode: String, keys: Vec<String>) -> CmdResult<()> {
     let st = state(&app);
     if let Some(mut old) = st.mic_test.lock().unwrap().take() {
         old.stop();
     }
     let app2 = app.clone();
-    let test = mictest::MicTest::start(device, params, move |levels| {
+    let binds = mictest::Binds { mode, keys };
+    let test = mictest::MicTest::start(device, params, binds, move |levels| {
         let _ = app2.emit_to("main", "mic-level", levels);
     })
     .map_err(err)?;
@@ -1357,6 +1358,14 @@ async fn mic_test_start(app: AppHandle, device: String, params: micfx::MicParams
 fn mic_test_update(st: State<AppState>, params: micfx::MicParams) {
     if let Some(t) = st.mic_test.lock().unwrap().as_ref() {
         t.update(params);
+    }
+}
+
+/// The push-to-talk / toggle mode and keys on screen, for the running test.
+#[tauri::command]
+fn mic_test_binds(st: State<AppState>, mode: String, keys: Vec<String>) {
+    if let Some(t) = st.mic_test.lock().unwrap().as_ref() {
+        t.set_binds(mictest::Binds { mode, keys });
     }
 }
 
@@ -1630,6 +1639,7 @@ pub fn run() {
             test_overlay,
             mic_test_start,
             mic_test_update,
+        mic_test_binds,
             mic_test_stop,
             mic_test_record_start,
             mic_test_record_stop,

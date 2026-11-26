@@ -145,15 +145,6 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
 
       {clips && gameplay.length > 0 && <Stats clips={gameplay} />}
 
-      <section className="home-card update">
-        <Icon name="restore" size={20} />
-        <div>
-          <strong>Klipno {appVersion}</strong>
-          <span className="muted small">You're on the version shown here. Automatic update checks are coming soon.</span>
-        </div>
-        <button className="btn ghost small" onClick={() => setNotesOpen(true)}>Patch notes</button>
-        <span className="soon">Update check coming soon</span>
-      </section>
       {notesOpen && <PatchNotes onClose={() => setNotesOpen(false)} />}
     </div>
   );

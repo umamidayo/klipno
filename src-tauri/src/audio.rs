@@ -34,6 +34,8 @@ pub struct AudioConfig {
     pub mic_device: String,
     /// Live-adjustable mic processing (gate, noise suppression, low-cut, gain).
     pub mic_params: SharedParams,
+    /// Push-to-talk / toggle: false holds the mic closed.
+    pub mic_bind_open: Arc<AtomicBool>,
 }
 
 
@@ -188,6 +190,7 @@ fn reopen(live: &mut Live, host: &cpal::Host, cfg: &AudioConfig) -> Result<()> {
             Kind::System => open(device, true, move |st: &[f32]| q2.lock().unwrap().extend(st.iter().copied()), dead.clone()),
             Kind::Mic => {
                 let mut processor = MicProcessor::new(cfg.mic_params.clone());
+                processor.bind_open = cfg.mic_bind_open.clone();
                 let (mut mono, mut out) = (Vec::new(), Vec::new());
                 let handler = move |st: &[f32]| {
                     mono.clear();
