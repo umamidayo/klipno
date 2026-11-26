@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errText, fileUrl, fmtTime, MicLevels, MicParams } from "../lib/api";
 import { Icon } from "./Icon";
+import { t } from "../lib/i18n";
 
 const MIN_DB = -70;
 const pct = (db: number) => `${Math.max(0, Math.min(1, (db - MIN_DB) / -MIN_DB)) * 100}%`;
@@ -10,9 +11,9 @@ const MAX_SECS = 300;
 
 /** The keybind chip's text: what the key does, and whether it lets the mic through right now. */
 function bindChip(mode: "push" | "toggle", keyCount: number, open: boolean): string {
-  if (keyCount === 0) return "Add a key above to test it";
-  if (mode === "push") return open ? "Key held: you're being recorded" : "Key released: mic is muted";
-  return open ? "Mic on (toggle)" : "Mic muted (toggle)";
+  if (keyCount === 0) return t("Add a key above to test it");
+  if (mode === "push") return open ? t("Key held: you're being recorded") : t("Key released: mic is muted");
+  return open ? t("Mic on (toggle)") : t("Mic muted (toggle)");
 }
 
 interface Props {
@@ -21,6 +22,8 @@ interface Props {
   /** The mic keybind mode on screen ("always" | "push" | "toggle") and its keys. */
   mode: "always" | "push" | "toggle";
   keys: string[];
+  /** The mic settings on screen differ from the saved ones (which recordings use). */
+  unsaved?: boolean;
   onThreshold: (db: number) => void;
 }
 
@@ -30,7 +33,7 @@ interface Props {
  * you can change them and play the same take again to hear the difference. Push-to-talk and
  * toggle keys are live too: press them while testing and the take records what they let through.
  */
-export function MicTester({ device, params, mode, keys, onThreshold }: Props) {
+export function MicTester({ device, params, mode, keys, unsaved, onThreshold }: Props) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<MicLevels | null>(null);
@@ -158,27 +161,32 @@ export function MicTester({ device, params, mode, keys, onThreshold }: Props) {
     <div className="mictest">
       <div className="mictest-head">
         <div>
-          <strong>Microphone test</strong>
+          <strong>{t("Microphone test")}</strong>
           <small>
             {running
               ? [
-                  params.gate ? "Talk normally, then stay quiet. Drag the red line just above the level you get when you're silent." : "Talk normally to check your level.",
-                  mode === "push" ? "Hold your key to talk, and release it to mute." : mode === "toggle" ? "Press your key to mute or unmute." : "",
+                  params.gate ? t("Talk normally, then stay quiet. Drag the red line just above the level you get when you're silent.") : t("Talk normally to check your level."),
+                  mode === "push" ? t("Hold your key to talk, and release it to mute.") : mode === "toggle" ? t("Press your key to mute or unmute.") : "",
                 ]
                   .filter(Boolean)
                   .join(" ")
-              : "Hear exactly what Klipno will record, using the settings above (even unsaved ones)."}
+              : t("Hear exactly what Klipno will record, using the settings above (even unsaved ones).")}
           </small>
         </div>
         <div className="spacer" />
         {running ? (
-          <button className="btn ghost" onClick={stop}><Icon name="x" /> Stop test</button>
+          <button className="btn ghost" onClick={stop}><Icon name="x" /> {t("Stop test")}</button>
         ) : (
-          <button className="btn primary" onClick={start}><Icon name="volume" /> Start test</button>
+          <button className="btn primary" onClick={start}><Icon name="volume" /> {t("Start test")}</button>
         )}
       </div>
 
       {error && <div className="mictest-error"><Icon name="alert" /> {error}</div>}
+      {unsaved && (
+        <div className="mictest-error">
+          <Icon name="alert" /> {t("This test uses your changes, but recordings still use the saved settings. Click Save changes so your clips record the mic like this.")}
+        </div>
+      )}
 
       {running && (
         <>
@@ -193,7 +201,7 @@ export function MicTester({ device, params, mode, keys, onThreshold }: Props) {
             }}
             onPointerMove={(e) => draggingThreshold.current && thresholdFromPointer(e.clientX)}
             onPointerUp={() => (draggingThreshold.current = false)}
-            title={params.gate ? "Drag to set the gate threshold" : undefined}
+            title={params.gate ? t("Drag to set the gate threshold") : undefined}
           >
             <div className="meter-input" style={{ width: pct(levels?.inputDb ?? MIN_DB) }} />
             <div className={`meter-level ${gateOpen ? "open" : ""}`} style={{ width: pct(levels?.levelDb ?? MIN_DB) }} />
@@ -219,10 +227,10 @@ export function MicTester({ device, params, mode, keys, onThreshold }: Props) {
             )}
             <span className={`gate-chip ${gateOpen ? "open" : ""}`}>
               <span className="dot" />
-              {params.gate ? (gateOpen ? "Gate open: you're being recorded" : "Gate closed: mic is silent") : "Gate off: everything is recorded"}
+              {params.gate ? (gateOpen ? t("Gate open: you're being recorded") : t("Gate closed: mic is silent")) : t("Gate off: everything is recorded")}
             </span>
             <span className="muted small">
-              Mic {levels ? Math.round(levels.inputDb) : "–"} dB · after cleanup {levels ? Math.round(levels.levelDb) : "–"} dB
+              {t("Mic {input} dB · after cleanup {output} dB", { input: levels ? Math.round(levels.inputDb) : "–", output: levels ? Math.round(levels.levelDb) : "–" })}
             </span>
           </div>
 
@@ -230,17 +238,17 @@ export function MicTester({ device, params, mode, keys, onThreshold }: Props) {
             <audio ref={player} onEnded={() => setPlaying(false)} onTimeUpdate={(e) => setProgress(e.currentTarget.duration ? e.currentTarget.currentTime / e.currentTarget.duration : 0)} />
             {recording !== null ? (
               <button className="btn danger-outline" onClick={stopRecording}>
-                <span className="rec-dot on" /> Stop recording · {fmtTime(recording)}
+                <span className="rec-dot on" /> {t("Stop recording")} · {fmtTime(recording)}
               </button>
             ) : (
-              <button className="btn ghost" onClick={record} title="Record as long as you like (up to 5 minutes), then play it back with your settings">
-                <span className="rec-dot" /> {take ? "Record again" : "Record a test"}
+              <button className="btn ghost" onClick={record} title={t("Record as long as you like (up to 5 minutes), then play it back with your settings")}>
+                <span className="rec-dot" /> {take ? t("Record again") : t("Record a test")}
               </button>
             )}
             {take !== null && recording === null && (
               <div className="take">
                 <button className="btn primary small" onClick={play}>
-                  <Icon name={playing ? "pause" : "play"} size={14} /> {playing ? "Stop" : "Play it back"}
+                  <Icon name={playing ? "pause" : "play"} size={14} /> {playing ? t("Stop") : t("Play it back")}
                 </button>
                 <div className="take-bar"><i style={{ width: `${(playing ? progress : 0) * 100}%` }} /></div>
                 <span className="muted small">{fmtTime(take)}</span>
@@ -248,7 +256,7 @@ export function MicTester({ device, params, mode, keys, onThreshold }: Props) {
             )}
             {take !== null && recording === null && (
               <small className="muted">
-                {heard && heard !== paramsKey ? "Settings changed: play it again to hear the difference." : "You hear it the way your clips will sound. Change the settings above and play the same take again to compare."}
+                {heard && heard !== paramsKey ? t("Settings changed: play it again to hear the difference.") : t("You hear it the way your clips will sound. Change the settings above and play the same take again to compare.")}
               </small>
             )}
           </div>

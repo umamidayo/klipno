@@ -10,6 +10,7 @@ import { PatchNotes } from "../components/PatchNotes";
 import logo from "../assets/klipno.svg";
 import { ACCENTS, applyTheme, PRESETS, resolveTheme, ThemeColors, TOKENS } from "../lib/theme";
 import type { ToastApi } from "../components/Toasts";
+import { lang, LANGUAGES, t } from "../lib/i18n";
 
 const REPLAY = [15, 30, 60, 120, 300];
 const FPS = [30, 60, 120, 144];
@@ -70,11 +71,13 @@ export default function SettingsView({ status, toasts }: { status: Status | null
     setBusy(true);
     try {
       const s = await api.saveSettings(draft);
+      // The whole UI re-renders in the new language.
+      if (s.language !== saved.language) return location.reload();
       setSaved(s);
       setDraft(s);
-      toasts.push({ kind: "success", title: "Settings saved" });
+      toasts.push({ kind: "success", title: t("Settings saved") });
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't save settings", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't save settings"), body: errText(e) });
     } finally {
       setBusy(false);
     }
@@ -84,10 +87,10 @@ export default function SettingsView({ status, toasts }: { status: Status | null
   return (
     <div className="settings-layout">
       <nav className="settings-nav">
-        <h1>Settings</h1>
+        <h1>{t("Settings")}</h1>
         {PAGES.map((p) => (
           <button key={p.id} className={page === p.id ? "on" : ""} onClick={() => setPage(p.id)}>
-            <Icon name={p.icon} /> {p.label}
+            <Icon name={p.icon} /> {t(p.label)}
           </button>
         ))}
       </nav>
@@ -102,9 +105,9 @@ export default function SettingsView({ status, toasts }: { status: Status | null
         {page === "about" && <AboutPage {...props} />}
       </div>
       <div className={`savebar ${dirty ? "show" : ""}`}>
-        <span>You have unsaved changes{status?.running ? " (recording restarts if needed)" : ""}.</span>
-        <button className="btn ghost" onClick={() => setDraft(saved)}>Discard</button>
-        <button className="btn primary" onClick={save} disabled={busy}>{busy ? "Saving…" : "Save changes"}</button>
+        <span>{status?.running ? t("You have unsaved changes (recording restarts if needed).") : t("You have unsaved changes.")}</span>
+        <button className="btn ghost" onClick={() => setDraft(saved)}>{t("Discard")}</button>
+        <button className="btn primary" onClick={save} disabled={busy}>{busy ? t("Saving…") : t("Save changes")}</button>
       </div>
     </div>
   );
@@ -148,9 +151,12 @@ function GeneralPage({ draft, set }: PageProps) {
         <Field label="Clip hotkey" hint="Press it any time, even in-game, to save what just happened.">
           <HotkeyInput value={draft.hotkey} onChange={(v) => set("hotkey", v)} />
         </Field>
+        <Field label="Language">
+          <LanguageSelect value={draft.language} onChange={(v) => set("language", v)} />
+        </Field>
         <Field label="Clip length" hint="How far back each clip goes: pick a preset or type any length from 5 seconds to 10 minutes.">
           <div className="row">
-            <Seg value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} options={REPLAY.map((r) => ({ v: r, label: r < 60 ? `${r}s` : `${r / 60}m` }))} />
+            <Seg value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} options={REPLAY.map((r) => ({ v: r, label: r < 60 ? t("{n}s", { n: r }) : t("{n}m", { n: r / 60 }) }))} />
             <ClipLengthInput value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} />
           </div>
         </Field>
@@ -181,7 +187,7 @@ function AppearancePage({ draft, set }: PageProps) {
     const base = PRESETS.find((p) => p.id === draft.theme)?.name ?? custom?.name ?? "Klipno";
     // Start from what's on screen, accent override included, so nothing jumps.
     const colors: Record<string, string> = { ...resolveTheme(draft) };
-    const theme = { id, name: `My ${base}`, colors };
+    const theme = { id, name: t("My {theme}", { theme: base }), colors };
     setMany({ customThemes: [...draft.customThemes, theme], theme: `custom:${id}`, accent: "" });
   };
   // `set` replaces one key from the same draft, so batch multi-key changes.
@@ -196,13 +202,13 @@ function AppearancePage({ draft, set }: PageProps) {
       <Section title="Theme">
         <div className="theme-grid">
           {PRESETS.map((p) => (
-            <ThemeCard key={p.id} name={p.name} blurb={p.blurb} colors={p.colors} on={draft.theme === p.id} onClick={() => set("theme", p.id)} />
+            <ThemeCard key={p.id} name={p.name} blurb={t(p.blurb)} colors={p.colors} on={draft.theme === p.id} onClick={() => set("theme", p.id)} />
           ))}
           {draft.customThemes.map((c) => (
             <ThemeCard
               key={c.id}
-              name={c.name || "Untitled"}
-              blurb="Your theme"
+              name={c.name || t("Untitled")}
+              blurb={t("Your theme")}
               colors={resolveTheme({ theme: `custom:${c.id}`, accent: "", customThemes: [c] })}
               on={draft.theme === `custom:${c.id}`}
               onClick={() => set("theme", `custom:${c.id}`)}
@@ -213,18 +219,18 @@ function AppearancePage({ draft, set }: PageProps) {
       <Section>
         <Field label="Accent color" hint="Buttons, highlights and selections. Works with any theme.">
           <div className="swatches">
-            <button className={`swatch default ${!draft.accent ? "on" : ""}`} onClick={() => set("accent", "")}>Theme default</button>
+            <button className={`swatch default ${!draft.accent ? "on" : ""}`} onClick={() => set("accent", "")}>{t("Theme default")}</button>
             {ACCENTS.map((a) => (
-              <button key={a} className={`swatch ${draft.accent === a ? "on" : ""}`} style={{ background: a }} aria-label={`Accent ${a}`} onClick={() => set("accent", a)} />
+              <button key={a} className={`swatch ${draft.accent === a ? "on" : ""}`} style={{ background: a }} aria-label={t("Accent {color}", { color: a })} onClick={() => set("accent", a)} />
             ))}
-            <label className="color-input" title="Pick any color">
+            <label className="color-input" title={t("Pick any color")}>
               <input type="color" value={draft.accent || current.accent} onChange={(e) => set("accent", e.target.value)} />
-              Custom
+              {t("Custom")}
             </label>
           </div>
         </Field>
         <Field label="Custom theme" hint={custom ? "Editing your theme below." : "Copies the current theme so you can change any color."}>
-          <button className="btn ghost" onClick={createCustom}><Icon name="plus" /> {custom ? "Duplicate" : "Create custom theme"}</button>
+          <button className="btn ghost" onClick={createCustom}><Icon name="plus" /> {custom ? t("Duplicate") : t("Create custom theme")}</button>
         </Field>
       </Section>
       {custom && (
@@ -232,23 +238,23 @@ function AppearancePage({ draft, set }: PageProps) {
           <Field label="Name">
             <div className="row">
               <input className="grow" value={custom.name} maxLength={40} onChange={(e) => editCustom({ name: e.target.value })} />
-              <button className="btn danger-outline" onClick={deleteCustom}><Icon name="trash" /> Delete</button>
+              <button className="btn danger-outline" onClick={deleteCustom}><Icon name="trash" /> {t("Delete")}</button>
             </div>
           </Field>
           <div className="token-grid">
-            {TOKENS.map((t) => (
-              <label key={t.key}>
-                {t.label}
+            {TOKENS.map((tok) => (
+              <label key={tok.key}>
+                {t(tok.label)}
                 <span className="color-input">
-                  <input type="color" value={current[t.key]} onChange={(e) => editCustom({ colors: { ...current, [t.key]: e.target.value } })} />
-                  <span className="mono">{current[t.key]}</span>
+                  <input type="color" value={current[tok.key]} onChange={(e) => editCustom({ colors: { ...current, [tok.key]: e.target.value } })} />
+                  <span className="mono">{current[tok.key]}</span>
                 </span>
               </label>
             ))}
           </div>
         </Section>
       )}
-      <p className="muted small">Animations follow Windows: turn off Settings → Accessibility → Visual effects → Animation effects to disable them.</p>
+      <p className="muted small">{t("Animations follow Windows: turn off Settings → Accessibility → Visual effects → Animation effects to disable them.")}</p>
     </>
   );
 }
@@ -291,7 +297,7 @@ export function ClipLengthInput({ value, onChange }: { value: number; onChange: 
     onChange(v);
   };
   return (
-    <label className="row clip-len" title="Custom length in seconds">
+    <label className="row clip-len" title={t("Custom length in seconds")}>
       <input
         className="num"
         type="number"
@@ -301,9 +307,9 @@ export function ClipLengthInput({ value, onChange }: { value: number; onChange: 
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => e.key === "Enter" && commit()}
-        aria-label="Clip length in seconds"
+        aria-label={t("Clip length in seconds")}
       />
-      <span className="unit">sec</span>
+      <span className="unit">{t("sec")}</span>
     </label>
   );
 }
@@ -323,20 +329,23 @@ function VideoPage({ draft, set, status }: PageProps) {
         {draft.rateControl === "quality" ? (
           <div className="set-field block">
             <div className="set-label">
-              <span>Quality</span>
+              <span>{t("Quality")}</span>
               <small>
-                About {QUALITY_INFO[draft.quality].mbPerMin} MB per minute of 1080p60 gameplay (≈{" "}
-                {Math.round((QUALITY_INFO[draft.quality].mbPerMin * draft.replaySeconds) / 60)} MB per {draft.replaySeconds}s clip).
+                {t("About {mb} MB per minute of 1080p60 gameplay (≈ {clipMb} MB per {secs}s clip).", {
+                  mb: QUALITY_INFO[draft.quality].mbPerMin,
+                  clipMb: Math.round((QUALITY_INFO[draft.quality].mbPerMin * draft.replaySeconds) / 60),
+                  secs: draft.replaySeconds,
+                })}
               </small>
             </div>
-            <div className="quality-grid" role="radiogroup" aria-label="Quality">
+            <div className="quality-grid" role="radiogroup" aria-label={t("Quality")}>
               {(Object.keys(QUALITY_INFO) as Settings["quality"][]).map((q) => (
                 <button key={q} role="radio" aria-checked={draft.quality === q} className={`quality-card ${draft.quality === q ? "on" : ""}`} onClick={() => set("quality", q)}>
                   <span className="qc-top">
-                    <strong>{QUALITY_INFO[q].title.replace(" (recommended)", "")}</strong>
-                    {q === "high" && <span className="qc-badge">Recommended</span>}
+                    <strong>{t(QUALITY_INFO[q].title.replace(" (recommended)", ""))}</strong>
+                    {q === "high" && <span className="qc-badge">{t("Recommended")}</span>}
                   </span>
-                  <span className="qc-text">{QUALITY_INFO[q].text}</span>
+                  <span className="qc-text">{t(QUALITY_INFO[q].text)}</span>
                   <span className="qc-size">~{QUALITY_INFO[q].mbPerMin} MB/min</span>
                 </button>
               ))}
@@ -348,7 +357,7 @@ function VideoPage({ draft, set, status }: PageProps) {
           </Field>
         )}
         <Field label="Frame rate">
-          <Seg value={draft.fps} onChange={(v) => set("fps", v)} options={FPS.map((f) => ({ v: f, label: `${f} fps` }))} />
+          <Seg value={draft.fps} onChange={(v) => set("fps", v)} options={FPS.map((f) => ({ v: f, label: t("{n} fps", { n: f }) }))} />
         </Field>
         <Field label="Resolution" hint={draft.outputHeight ? "Scaling down uses some CPU. Native is the most efficient." : "Records at your screen's resolution (most efficient)."}>
           <Seg value={draft.outputHeight} onChange={(v) => set("outputHeight", v)} options={HEIGHTS.map((h) => ({ v: h.v, label: h.label }))} />
@@ -369,10 +378,10 @@ function VideoPage({ draft, set, status }: PageProps) {
           <select value={draft.monitor} onChange={(e) => set("monitor", +e.target.value)}>
             {monitors.map((m) => (
               <option key={m.index} value={m.index}>
-                Display {m.index + 1} ({m.width}×{m.height}){m.primary ? ", primary" : ""}
+                {t(m.primary ? "Display {n} ({w}×{h}), primary" : "Display {n} ({w}×{h})", { n: m.index + 1, w: m.width, h: m.height })}
               </option>
             ))}
-            {monitors.length === 0 && <option value={0}>Display 1</option>}
+            {monitors.length === 0 && <option value={0}>{t("Display {n}", { n: 1 })}</option>}
           </select>
         </Field>
         <Field label="Rate control" hint={draft.rateControl === "quality" ? "Constant quality: file size follows how busy the picture is." : "Target bitrate: fast action uses about this much; quiet scenes use less."}>
@@ -386,7 +395,7 @@ function VideoPage({ draft, set, status }: PageProps) {
           />
         </Field>
         {draft.rateControl === "bitrate" && (
-          <Field label="Bitrate" hint={`Up to ≈ ${Math.round((draft.bitrateMbps * draft.replaySeconds) / 8)} MB per ${draft.replaySeconds}s clip. 20–50 Mbps suits 1080p60; 50–100 for 1440p/4K.`}>
+          <Field label="Bitrate" hint={t("Up to ≈ {mb} MB per {secs}s clip. 20–50 Mbps suits 1080p60; 50–100 for 1440p/4K.", { mb: Math.round((draft.bitrateMbps * draft.replaySeconds) / 8), secs: draft.replaySeconds })}>
             <div className="row">
               <input type="range" min={5} max={150} step={1} value={draft.bitrateMbps} onChange={(e) => set("bitrateMbps", +e.target.value)} />
               <input className="num" type="number" min={2} max={300} value={draft.bitrateMbps} onChange={(e) => set("bitrateMbps", Math.max(2, Math.min(300, +e.target.value || 0)))} />
@@ -394,9 +403,9 @@ function VideoPage({ draft, set, status }: PageProps) {
             </div>
           </Field>
         )}
-        <Field label="Encoder" hint={backends.length ? `Your GPU encoder: ${backends.map((b) => b.toUpperCase()).join(", ")}` : "No GPU encoder found, so the CPU (x264) is used."}>
+        <Field label="Encoder" hint={backends.length ? t("Your GPU encoder: {list}", { list: backends.map((b) => b.toUpperCase()).join(", ") }) : "No GPU encoder found, so the CPU (x264) is used."}>
           <select value={draft.encoder} onChange={(e) => set("encoder", e.target.value as Settings["encoder"])}>
-            <option value="auto">Automatic ({(backends[0] ?? "x264").toUpperCase()})</option>
+            <option value="auto">{t("Automatic ({encoder})", { encoder: (backends[0] ?? "x264").toUpperCase() })}</option>
             {backends.map((b) => (
               <option key={b} value={b}>{b.toUpperCase()}</option>
             ))}
@@ -416,7 +425,7 @@ function VideoPage({ draft, set, status }: PageProps) {
           label="Replay buffer"
           hint={
             draft.bufferLocation === "memory"
-              ? `In RAM: nothing is written to your drive until you save a clip. Uses up to ≈ ${bufferMb(draft)} MB of memory.`
+              ? t("In RAM: nothing is written to your drive until you save a clip. Uses up to ≈ {mb} MB of memory.", { mb: bufferMb(draft) })
               : "Small rolling files on your drive, constantly rewritten."
           }
         >
@@ -429,8 +438,8 @@ function VideoPage({ draft, set, status }: PageProps) {
             ]}
           />
         </Field>
-        <Field label="FFmpeg location" hint={status?.ffmpegVersion ? `Found: ${status.ffmpegVersion.replace(/^ffmpeg version /, "FFmpeg ")}` : "Leave empty to find it automatically."}>
-          <input className="grow" placeholder="Automatic" value={draft.ffmpegPath} onChange={(e) => set("ffmpegPath", e.target.value)} />
+        <Field label="FFmpeg location" hint={status?.ffmpegVersion ? t("Found: {version}", { version: status.ffmpegVersion.replace(/^ffmpeg version /, "FFmpeg ") }) : "Leave empty to find it automatically."}>
+          <input className="grow" placeholder={t("Automatic")} value={draft.ffmpegPath} onChange={(e) => set("ffmpegPath", e.target.value)} />
         </Field>
       </Advanced>
     </>
@@ -446,7 +455,7 @@ function bufferMb(s: Settings): number {
 
 // ---------------------------------------------------------------- Audio
 
-function AudioPage({ draft, set }: PageProps) {
+function AudioPage({ draft, saved, set }: PageProps) {
   const [mics, setMics] = useState<string[]>([]);
   const [outputs, setOutputs] = useState<string[]>([]);
   useEffect(() => {
@@ -468,8 +477,8 @@ function AudioPage({ draft, set }: PageProps) {
         {draft.systemAudio && (
           <Field label="Record from" hint="Pick “All outputs” if your game and voice chat play through different devices.">
             <select value={draft.systemAudioDevice} onChange={(e) => set("systemAudioDevice", e.target.value)}>
-              <option value="">Default output (follows Windows)</option>
-              <option value="*">All outputs</option>
+              <option value="">{t("Default output (follows Windows)")}</option>
+              <option value="*">{t("All outputs")}</option>
               {outputs.map((o) => (
                 <option key={o} value={o}>{o}</option>
               ))}
@@ -490,7 +499,7 @@ function AudioPage({ draft, set }: PageProps) {
           <>
             <Field label="Microphone">
               <select value={draft.micDevice} onChange={(e) => set("micDevice", e.target.value)}>
-                <option value="">Windows default</option>
+                <option value="">{t("Windows default")}</option>
                 {mics.map((m) => (
                   <option key={m} value={m}>{m}</option>
                 ))}
@@ -513,7 +522,7 @@ function AudioPage({ draft, set }: PageProps) {
               <div className="seg">
                 {(["always", "push", "toggle"] as const).map((m) => (
                   <button key={m} className={draft.micMode === m ? "on" : ""} onClick={() => set("micMode", m)}>
-                    {m === "always" ? "Always on" : m === "push" ? "Push to talk" : "Toggle"}
+                    {m === "always" ? t("Always on") : m === "push" ? t("Push to talk") : t("Toggle")}
                   </button>
                 ))}
               </div>
@@ -524,10 +533,10 @@ function AudioPage({ draft, set }: PageProps) {
                   {draft.micBinds.map((b, i) => (
                     <div className="row" key={i}>
                       <HotkeyInput value={b} mouse onChange={(v) => set("micBinds", draft.micBinds.map((x, j) => (j === i ? v : x)))} />
-                      <button className="icon-btn" title="Remove key" onClick={() => set("micBinds", draft.micBinds.filter((_, j) => j !== i))}><Icon name="trash" /></button>
+                      <button className="icon-btn" title={t("Remove key")} onClick={() => set("micBinds", draft.micBinds.filter((_, j) => j !== i))}><Icon name="trash" /></button>
                     </div>
                   ))}
-                  <button className="btn ghost small" onClick={() => set("micBinds", [...draft.micBinds, ""])}><Icon name="plus" /> Add key</button>
+                  <button className="btn ghost small" onClick={() => set("micBinds", [...draft.micBinds, ""])}><Icon name="plus" /> {t("Add key")}</button>
                 </div>
               </Field>
             )}
@@ -540,6 +549,7 @@ function AudioPage({ draft, set }: PageProps) {
                 params={micParamsOf(draft)}
                 mode={draft.micMode}
                 keys={draft.micBinds}
+                unsaved={(["micEnabled", "micDevice", "micMode", "micBinds", "micVolume", "micGate", "micGateThresholdDb", "micNoiseSuppression", "micHighPass"] as const).some((k) => JSON.stringify(draft[k]) !== JSON.stringify(saved[k]))}
                 onThreshold={(db) => set("micGateThresholdDb", db)}
               />
             </div>
@@ -581,7 +591,7 @@ function NotificationsPage({ draft, saved, set, toasts }: PageProps) {
         )}
         <Field label="On-screen notifications" hint="A small toast in the corner when recording starts and when you clip. It's hidden from your recordings.">
           <div className="row">
-            <button className="btn ghost small" onClick={() => api.testOverlay()} disabled={!saved.showOverlay}>Preview</button>
+            <button className="btn ghost small" onClick={() => api.testOverlay()} disabled={!saved.showOverlay}>{t("Preview")}</button>
             <Toggle value={draft.showOverlay} onChange={(v) => set("showOverlay", v)} />
           </div>
         </Field>
@@ -601,13 +611,13 @@ function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "
   useEffect(() => void refresh(), []);
 
   const preview = (sound: ClipSound, path = "") =>
-    api.previewSound(sound, path, draft.clipSoundVolume).catch((e) => toasts.push({ kind: "error", title: "Couldn't play that sound", body: errText(e) }));
+    api.previewSound(sound, path, draft.clipSoundVolume).catch((e) => toasts.push({ kind: "error", title: t("Couldn't play that sound"), body: errText(e) }));
   const pickFile = (path: string) => {
     set("clipSound", "custom");
     set("clipSoundPath", path);
   };
   const add = async () => {
-    const f = await open({ filters: [{ name: "Audio", extensions: AUDIO_EXTS }] });
+    const f = await open({ filters: [{ name: t("Audio"), extensions: AUDIO_EXTS }] });
     if (typeof f !== "string") return;
     await api.allowSoundPreview(f).catch(() => {});
     setTrimming(f);
@@ -621,7 +631,7 @@ function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "
       pickFile(added.path);
       preview("custom", added.path);
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't add that sound", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't add that sound"), body: errText(e) });
     }
   };
   const remove = async (path: string) => {
@@ -633,35 +643,35 @@ function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "
       }
       refresh();
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't remove that sound", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't remove that sound"), body: errText(e) });
     }
   };
 
   // A custom file chosen before the library existed still shows up, so it can be seen and changed.
   const legacy = draft.clipSound === "custom" && draft.clipSoundPath && !files.some((f) => f.path === draft.clipSoundPath);
   const rows = [
-    ...CLIP_SOUNDS.map((b) => ({ key: b.id, label: b.label, desc: b.desc, on: draft.clipSound === b.id, pick: () => set("clipSound", b.id), play: () => preview(b.id), remove: undefined as (() => void) | undefined })),
-    ...files.map((f) => ({ key: f.path, label: f.name, desc: "Your sound", on: draft.clipSound === "custom" && draft.clipSoundPath === f.path, pick: () => pickFile(f.path), play: () => preview("custom", f.path), remove: () => remove(f.path) })),
-    ...(legacy ? [{ key: "legacy", label: draft.clipSoundPath.split(/[\\/]/).pop()!, desc: "File outside the library", on: true, pick: () => {}, play: () => preview("custom", draft.clipSoundPath), remove: undefined }] : []),
+    ...CLIP_SOUNDS.map((b) => ({ key: b.id, label: t(b.label), desc: t(b.desc), on: draft.clipSound === b.id, pick: () => set("clipSound", b.id), play: () => preview(b.id), remove: undefined as (() => void) | undefined })),
+    ...files.map((f) => ({ key: f.path, label: f.name, desc: t("Your sound"), on: draft.clipSound === "custom" && draft.clipSoundPath === f.path, pick: () => pickFile(f.path), play: () => preview("custom", f.path), remove: () => remove(f.path) })),
+    ...(legacy ? [{ key: "legacy", label: draft.clipSoundPath.split(/[\\/]/).pop()!, desc: t("File outside the library"), on: true, pick: () => {}, play: () => preview("custom", draft.clipSoundPath), remove: undefined }] : []),
   ];
 
   return (
-    <div className="sound-list" role="radiogroup" aria-label="Clip sound">
+    <div className="sound-list" role="radiogroup" aria-label={t("Clip sound")}>
       {rows.map((r) => (
         <div key={r.key} className={`sound-row ${r.on ? "on" : ""}`}>
-          <button className="icon-btn" title={`Preview ${r.label}`} onClick={r.play}><Icon name="play" /></button>
+          <button className="icon-btn" title={t("Preview {name}", { name: r.label })} onClick={r.play}><Icon name="play" /></button>
           <button className="sound-pick" role="radio" aria-checked={r.on} onClick={() => { r.pick(); r.play(); }}>
             <strong>{r.label}</strong>
             <small>{r.desc}</small>
           </button>
           {r.on && <Icon name="check" />}
-          {r.remove && <button className="icon-btn" title="Remove from library" onClick={r.remove}><Icon name="trash" /></button>}
+          {r.remove && <button className="icon-btn" title={t("Remove from library")} onClick={r.remove}><Icon name="trash" /></button>}
         </div>
       ))}
       <div className="sound-foot">
-        <span className="muted small">Add your own MP3, OGG, WAV, FLAC or M4A file, then pick the part to use (up to 10 seconds). Klipno keeps a copy.</span>
+        <span className="muted small">{t("Add your own MP3, OGG, WAV, FLAC or M4A file, then pick the part to use (up to 10 seconds). Klipno keeps a copy.")}</span>
         <div className="spacer" />
-        <button className="btn ghost" onClick={add}><Icon name="plus" /> Add sound file</button>
+        <button className="btn ghost" onClick={add}><Icon name="plus" /> {t("Add sound file")}</button>
       </div>
       {trimming && <SoundTrimmer path={trimming} volume={draft.clipSoundVolume} onCancel={() => setTrimming(null)} onAdd={importTrimmed} />}
     </div>
@@ -675,8 +685,8 @@ function GamesPage({ toasts }: { toasts: ToastApi }) {
   const refresh = () => api.listGames().then(setGames);
   useEffect(() => {
     refresh();
-    const t = setInterval(refresh, 4000);
-    return () => clearInterval(t);
+    const timer = setInterval(refresh, 4000);
+    return () => clearInterval(timer);
   }, []);
 
   const [picking, setPicking] = useState(false);
@@ -685,13 +695,13 @@ function GamesPage({ toasts }: { toasts: ToastApi }) {
       const g = await api.addGame(path);
       setPicking(false);
       refresh();
-      toasts.push({ kind: "success", title: `Added ${g.name}`, body: "Klipno records it whenever it runs." });
+      toasts.push({ kind: "success", title: t("Added {name}", { name: g.name }), body: t("Klipno records it whenever it runs.") });
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't add game", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't add game"), body: errText(e) });
     }
   };
   const browse = async () => {
-    const path = await open({ filters: [{ name: "Programs", extensions: ["exe"] }] });
+    const path = await open({ filters: [{ name: t("Programs"), extensions: ["exe"] }] });
     if (typeof path === "string") addPath(path);
   };
   const add = () => setPicking(true);
@@ -702,7 +712,7 @@ function GamesPage({ toasts }: { toasts: ToastApi }) {
       <Section>
         {games.length === 0 && (
           <div className="set-field">
-            <span className="muted">No games yet. Launch one and it will show up here.</span>
+            <span className="muted">{t("No games yet. Launch one and it will show up here.")}</span>
           </div>
         )}
         {games.map((g) => (
@@ -710,12 +720,12 @@ function GamesPage({ toasts }: { toasts: ToastApi }) {
             <div className="set-label">
               <GameName game={g} onRenamed={refresh} />
               <small title={g.path}>
-                {g.exe} · {g.manual ? "added by you" : g.lastSeen ? `last played ${new Date(g.lastSeen).toLocaleDateString()}` : "detected"}
+                {g.exe} · {g.manual ? t("added by you") : g.lastSeen ? t("last played {date}", { date: new Date(g.lastSeen).toLocaleDateString(lang()) }) : t("detected")}
               </small>
             </div>
             <div className="set-control">
               <div className="row">
-                <button className="icon-btn" title="Remove from list" onClick={() => api.removeGame(g.exe).then(refresh)}>
+                <button className="icon-btn" title={t("Remove from list")} onClick={() => api.removeGame(g.exe).then(refresh)}>
                   <Icon name="trash" />
                 </button>
                 <Toggle value={g.enabled} onChange={(v) => api.updateGame(g.exe, { enabled: v }).then(refresh)} />
@@ -724,9 +734,9 @@ function GamesPage({ toasts }: { toasts: ToastApi }) {
           </div>
         ))}
         <div className="set-field">
-          <span className="muted small">A removed game is detected again the next time it runs. Switch it off to ignore it for good.</span>
+          <span className="muted small">{t("A removed game is detected again the next time it runs. Switch it off to ignore it for good.")}</span>
           <div className="spacer" />
-          <button className="btn ghost" onClick={add}><Icon name="plus" /> Add game</button>
+          <button className="btn ghost" onClick={add}><Icon name="plus" /> {t("Add game")}</button>
         </div>
       </Section>
       {picking && <AddGameDialog games={games} onPick={addPath} onBrowse={browse} onClose={() => setPicking(false)} />}
@@ -766,7 +776,7 @@ function GameName({ game, onRenamed }: { game: Game; onRenamed: () => void }) {
       />
     );
   return (
-    <button className="card-title game-name" title="Rename" onClick={() => { setName(game.name); setEditing(true); }}>
+    <button className="card-title game-name" title={t("Rename")} onClick={() => { setName(game.name); setEditing(true); }}>
       <span>{game.name}</span>
       <Icon name="edit" size={13} />
     </button>
@@ -781,8 +791,8 @@ function AddGameDialog({ games, onPick, onBrowse, onClose }: { games: Game[]; on
     const load = () => api.runningApps().then(setApps).catch(() => setApps([]));
     load();
     // A game launched while this is open shows up by itself.
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
+    const timer = setInterval(load, 3000);
+    return () => clearInterval(timer);
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -804,25 +814,25 @@ function AddGameDialog({ games, onPick, onBrowse, onClose }: { games: Game[]; on
       <div className="modal picker" role="dialog" aria-labelledby="addgame-title">
         <div className="trimmer-head">
           <div>
-            <h2 id="addgame-title">Add a game</h2>
-            <p className="muted small">Start the game, then pick it here. The list updates by itself.</p>
+            <h2 id="addgame-title">{t("Add a game")}</h2>
+            <p className="muted small">{t("Start the game, then pick it here. The list updates by itself.")}</p>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
+          <button className="icon-btn" onClick={onClose} aria-label={t("Close")}><Icon name="x" size={18} /></button>
         </div>
         <label className="search picker-search">
           <Icon name="search" />
           <input
             autoFocus
-            placeholder="Search running apps"
+            placeholder={t("Search running apps")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && shown.length === 1 && !added.has(shown[0].exe) && onPick(shown[0].path)}
           />
         </label>
         <div className="picker-list">
-          {apps === null && <div className="picker-empty"><span className="spinner" /> Looking for running apps…</div>}
+          {apps === null && <div className="picker-empty"><span className="spinner" /> {t("Looking for running apps…")}</div>}
           {apps && shown.length === 0 && (
-            <div className="picker-empty">{q ? `Nothing running matches "${query.trim()}".` : "No apps with a window are running."}</div>
+            <div className="picker-empty">{q ? t("Nothing running matches \"{query}\".", { query: query.trim() }) : t("No apps with a window are running.")}</div>
           )}
           {shown.map((a) => {
             const has = added.has(a.exe);
@@ -833,16 +843,16 @@ function AddGameDialog({ games, onPick, onBrowse, onClose }: { games: Game[]; on
                   <strong>{a.title}</strong>
                   <small>{a.exe}</small>
                 </span>
-                {has ? <span className="picker-badge">Already added</span> : <span className="picker-add"><Icon name="plus" /> Add</span>}
+                {has ? <span className="picker-badge">{t("Already added")}</span> : <span className="picker-add"><Icon name="plus" /> {t("Add")}</span>}
               </button>
             );
           })}
         </div>
         <div className="modal-actions">
-          <span className="muted small">Game not running?</span>
-          <button className="btn ghost" onClick={onBrowse}><Icon name="folder" /> Browse for its .exe</button>
+          <span className="muted small">{t("Game not running?")}</span>
+          <button className="btn ghost" onClick={onBrowse}><Icon name="folder" /> {t("Browse for its .exe")}</button>
           <div className="spacer" />
-          <button className="btn ghost" onClick={onClose}>Done</button>
+          <button className="btn ghost" onClick={onClose}>{t("Done")}</button>
         </div>
       </div>
     </div>,
@@ -870,8 +880,8 @@ function StoragePage({ draft, set }: PageProps) {
         <div className="usage-card">
           <div>
             <strong>{fmtSize(usage.bytes)}</strong>
-            <span className="muted"> used by {usage.count} clip{usage.count === 1 ? "" : "s"}</span>
-            {draft.storageLimitGb > 0 && <span className="muted"> of {draft.storageLimitGb} GB</span>}
+            <span className="muted"> {usage.count === 1 ? t("used by 1 clip") : t("used by {n} clips", { n: usage.count })}</span>
+            {draft.storageLimitGb > 0 && <span className="muted"> {t("of {n} GB", { n: draft.storageLimitGb })}</span>}
           </div>
           {draft.storageLimitGb > 0 && (
             <div className="usage-bar">
@@ -884,8 +894,8 @@ function StoragePage({ draft, set }: PageProps) {
         <Field label="Save clips to">
           <div className="row">
             <input className="grow" value={draft.clipsDir} onChange={(e) => set("clipsDir", e.target.value)} />
-            <button className="btn ghost" onClick={browse}><Icon name="folder" /> Browse</button>
-            <button className="icon-btn" title="Open folder" onClick={() => api.openClipsFolder()}><Icon name="export" /></button>
+            <button className="btn ghost" onClick={browse}><Icon name="folder" /> {t("Browse")}</button>
+            <button className="icon-btn" title={t("Open folder")} onClick={() => api.openClipsFolder()}><Icon name="export" /></button>
           </div>
         </Field>
         <Field label="Sort clips into game folders" hint="Each clip goes in a folder named after the game.">
@@ -901,19 +911,19 @@ function StoragePage({ draft, set }: PageProps) {
               min={0}
               step={5}
               value={draft.storageLimitGb || ""}
-              placeholder="No limit"
+              placeholder={t("No limit")}
               onChange={(e) => set("storageLimitGb", Math.max(0, +e.target.value || 0))}
             />
-            <span className="unit">GB (oldest clips are removed first)</span>
+            <span className="unit">{t("GB (oldest clips are removed first)")}</span>
           </div>
         </Field>
         <Field label="Remove clips older than">
           <select value={draft.maxClipAgeDays} onChange={(e) => set("maxClipAgeDays", +e.target.value)}>
-            <option value={0}>Never</option>
-            <option value={7}>1 week</option>
-            <option value={30}>1 month</option>
-            <option value={90}>3 months</option>
-            <option value={365}>1 year</option>
+            <option value={0}>{t("Never")}</option>
+            <option value={7}>{t("1 week")}</option>
+            <option value={30}>{t("1 month")}</option>
+            <option value={90}>{t("3 months")}</option>
+            <option value={365}>{t("1 year")}</option>
           </select>
         </Field>
       </Section>
@@ -936,9 +946,9 @@ function AboutPage({ status, draft, set, toasts }: PageProps) {
     try {
       const u = await api.checkUpdate();
       setUpdate(u);
-      if (!u.available) toasts.push({ kind: "success", title: "Klipno is up to date" });
+      if (!u.available) toasts.push({ kind: "success", title: t("Klipno is up to date") });
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't check for updates", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't check for updates"), body: errText(e) });
     } finally {
       setChecking(false);
     }
@@ -949,7 +959,7 @@ function AboutPage({ status, draft, set, toasts }: PageProps) {
     try {
       await api.installUpdate(update);
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't update", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't update"), body: errText(e) });
       setInstalling(false);
     }
   };
@@ -960,21 +970,21 @@ function AboutPage({ status, draft, set, toasts }: PageProps) {
         <img src={logo} alt="" className="about-logo" />
         <div>
           <h2>Klipno {version && <span className="version">v{version}</span>}</h2>
-          <p className="muted">Lightweight, private game clipping. No accounts, no uploads.</p>
+          <p className="muted">{t("Lightweight, private game clipping. No accounts, no uploads.")}</p>
         </div>
       </div>
       <Section title="Updates">
         <Field label="Version">
           <span className="mono">{version || "…"}</span>
         </Field>
-        <Field label="Updates" hint={update ? (update.available ? `Klipno ${update.latest} is ready to install.` : "You have the latest version.") : "Klipno checks GitHub for new releases."}>
+        <Field label="Updates" hint={update ? (update.available ? t("Klipno {version} is ready to install.", { version: update.latest }) : "You have the latest version.") : "Klipno checks GitHub for new releases."}>
           {update?.available ? (
             <button className="btn primary" onClick={install} disabled={installing}>
-              <Icon name="download" /> {installing ? "Updating…" : `Update to ${update.latest}`}
+              <Icon name="download" /> {installing ? t("Updating…") : t("Update to {version}", { version: update.latest })}
             </button>
           ) : (
             <button className="btn ghost" onClick={check} disabled={checking}>
-              <Icon name="restore" /> {checking ? "Checking…" : "Check for updates"}
+              <Icon name="restore" /> {checking ? t("Checking…") : t("Check for updates")}
             </button>
           )}
         </Field>
@@ -984,16 +994,16 @@ function AboutPage({ status, draft, set, toasts }: PageProps) {
       </Section>
       <Section>
         <Field label="What's new" hint="Patch notes for every version.">
-          <button className="btn ghost" onClick={() => setNotes(true)}><Icon name="info" /> Patch notes</button>
+          <button className="btn ghost" onClick={() => setNotes(true)}><Icon name="info" /> {t("Patch notes")}</button>
         </Field>
         <Field label="FFmpeg">
-          <span className="mono">{ffmpeg ?? "not found"}</span>
+          <span className="mono">{ffmpeg ?? t("not found")}</span>
         </Field>
         <Field label="Video encoder">
           <span className="mono">{status?.backends?.length ? status.backends.map((b) => b.toUpperCase()).join(", ") : "CPU (x264)"}</span>
         </Field>
         <Field label="Logs" hint="If something goes wrong, the log file shows what happened.">
-          <button className="btn ghost" onClick={() => api.openLogsFolder()}><Icon name="folder" /> Open logs folder</button>
+          <button className="btn ghost" onClick={() => api.openLogsFolder()}><Icon name="folder" /> {t("Open logs folder")}</button>
         </Field>
       </Section>
       {notes && <PatchNotes onClose={() => setNotes(false)} />}
@@ -1006,8 +1016,8 @@ function AboutPage({ status, draft, set, toasts }: PageProps) {
 function PageHeader({ title, desc }: { title: string; desc?: string }) {
   return (
     <div className="page-header">
-      <h2>{title}</h2>
-      {desc && <p className="muted">{desc}</p>}
+      <h2>{t(title)}</h2>
+      {desc && <p className="muted">{t(desc)}</p>}
     </div>
   );
 }
@@ -1015,8 +1025,8 @@ function PageHeader({ title, desc }: { title: string; desc?: string }) {
 function Section({ title, desc, children }: { title?: string; desc?: string; children: React.ReactNode }) {
   return (
     <section className="set-section">
-      {title && <h3>{title}</h3>}
-      {desc && <p className="muted small">{desc}</p>}
+      {title && <h3>{t(title)}</h3>}
+      {desc && <p className="muted small">{t(desc)}</p>}
       <div className="set-fields">{children}</div>
     </section>
   );
@@ -1027,7 +1037,7 @@ function Advanced({ children }: { children: React.ReactNode }) {
   return (
     <section className="set-section">
       <button className="advanced-toggle" onClick={() => setOpen(!open)}>
-        <Icon name="chevronDown" /> {open ? "Hide advanced" : "Advanced"}
+        <Icon name="chevronDown" /> {open ? t("Hide advanced") : t("Advanced")}
       </button>
       {open && <div className="set-fields">{children}</div>}
     </section>
@@ -1038,8 +1048,8 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   return (
     <div className="set-field">
       <div className="set-label">
-        <span>{label}</span>
-        {hint && <small>{hint}</small>}
+        <span>{t(label)}</span>
+        {hint && <small>{t(hint)}</small>}
       </div>
       <div className="set-control">{children}</div>
     </div>
@@ -1051,10 +1061,22 @@ export function Seg<V extends string | number>({ value, options, onChange }: { v
     <div className="seg">
       {options.map((o) => (
         <button key={String(o.v)} className={value === o.v ? "on" : ""} onClick={() => onChange(o.v)}>
-          {o.label}
+          {t(o.label)}
         </button>
       ))}
     </div>
+  );
+}
+
+/** "" follows Windows. */
+export function LanguageSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={t("Language")}>
+      <option value="">{t("Same as Windows")}</option>
+      {LANGUAGES.map((l) => (
+        <option key={l.code} value={l.code}>{l.name}</option>
+      ))}
+    </select>
   );
 }
 
@@ -1101,7 +1123,7 @@ export function HotkeyInput({ value, onChange, mouse }: { value: string; onChang
         setListening(false);
       }}
     >
-      {listening ? (mouse ? "Press a key or mouse button…" : "Press keys…") : prettyHotkey(value).split("+").join(" + ") || "Not set"}
+      {listening ? (mouse ? t("Press a key or mouse button…") : t("Press keys…")) : prettyHotkey(value).split("+").join(" + ") || t("Not set")}
     </button>
   );
 }

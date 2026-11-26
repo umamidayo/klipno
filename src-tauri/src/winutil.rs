@@ -182,7 +182,8 @@ pub fn monitor_of(hwnd: isize) -> isize {
 
 /// Puts Klipno in a job object that ends every child process (the FFmpeg recorders) when
 /// Klipno exits, however it exits: quit, crash, Task Manager, or an update replacing the exe.
-/// Children inherit the job automatically. The handle is intentionally kept open until exit.
+/// Children inherit the job automatically (unless started with CREATE_BREAKAWAY_FROM_JOB).
+/// The handle is intentionally kept open until exit.
 pub fn kill_children_on_exit() -> bool {
     use windows_sys::Win32::System::JobObjects::*;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -192,7 +193,9 @@ pub fn kill_children_on_exit() -> bool {
             return false;
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // BREAKAWAY_OK: the update installer is started outside the job (see
+        // `updates::spawn_detached`) so it survives Klipno closing for the update.
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let ok = SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,

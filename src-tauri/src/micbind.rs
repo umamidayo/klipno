@@ -99,7 +99,7 @@ pub fn spawn(app: AppHandle) {
             if flipped {
                 klog!("[mic] toggled {}", if open { "on" } else { "off" });
                 let (kind, title) = if open { ("mic-on", "Mic on") } else { ("mic-off", "Mic muted") };
-                crate::overlay(&app, kind, title.into(), "Your clips record your microphone only while it's on".into(), None);
+                crate::overlay(&app, kind, title, "Your clips record your microphone only while it's on", &[], None);
             }
             std::thread::sleep(Duration::from_millis(if mode == "push" || mode == "toggle" { 10 } else { 250 }));
         }

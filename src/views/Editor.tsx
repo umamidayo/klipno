@@ -7,6 +7,7 @@ import { VolumeControl } from "../components/VolumeControl";
 import { usePlaybackVolume } from "../lib/volume";
 import type { ToastApi } from "../components/Toasts";
 import { useConfirm } from "../components/Confirm";
+import { t } from "../lib/i18n";
 
 /** Size limits offered by "Compress to fit", in MB. */
 const SIZE_TARGETS = [10, 25, 50, 100];
@@ -61,7 +62,7 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
   const [aspect, setAspect] = useState("original");
   const [cropPos, setCropPos] = useState(0.5);
   const [outputHeight, setOutputHeight] = useState(0);
-  const [exportName, setExportName] = useState(`${clip.name} (edit)`);
+  const [exportName, setExportName] = useState(() => t("{name} (edit)", { name: clip.name }));
   const [progress, setProgress] = useState<number | null>(null);
   const [saveMenu, setSaveMenu] = useState(false);
   const playback = usePlaybackVolume();
@@ -214,10 +215,10 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
     if (
       dirty &&
       !(await confirm({
-        title: "Discard your changes?",
-        body: "You've edited this clip but haven't saved it. If you leave now, your changes are lost.",
-        confirmLabel: "Discard changes",
-        cancelLabel: "Keep editing",
+        title: t("Discard your changes?"),
+        body: t("You've edited this clip but haven't saved it. If you leave now, your changes are lost."),
+        confirmLabel: t("Discard changes"),
+        cancelLabel: t("Keep editing"),
         danger: true,
       }))
     )
@@ -233,9 +234,9 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
     if (
       replace &&
       !(await confirm({
-        title: "Overwrite the original clip?",
-        body: "The edited version replaces the original file. The original goes to the Recycle Bin, so you can still restore it.",
-        confirmLabel: "Overwrite",
+        title: t("Overwrite the original clip?"),
+        body: t("The edited version replaces the original file. The original goes to the Recycle Bin, so you can still restore it."),
+        confirmLabel: t("Overwrite"),
       }))
     )
       return;
@@ -258,19 +259,19 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
         outputHeight,
         // Trims are frame-accurate: the GPU re-encode takes a moment, but cuts land exactly.
         mode: "precise",
-        name: targetMb ? `${clip.name} (compressed)` : exportName,
+        name: targetMb ? t("{name} (compressed)", { name: clip.name }) : exportName,
         targetMb,
         replaceOriginal: !!replace,
       });
       toasts.push({
         kind: "success",
-        title: replace ? "Clip updated" : targetMb ? `Saved compressed (under ${targetMb} MB)` : "Saved as a new clip",
+        title: replace ? t("Clip updated") : targetMb ? t("Saved compressed (under {mb} MB)", { mb: targetMb }) : t("Saved as a new clip"),
         body: out.split(/[\\/]/).pop(),
-        action: { label: "Show", run: () => api.showInFolder(out) },
+        action: { label: t("Show"), run: () => api.showInFolder(out) },
       });
       onSaved(out);
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't save", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't save"), body: errText(e) });
       // Reload the clip if we released it for overwriting.
       if (replace && videoRef.current) videoRef.current.src = fileUrl(clip.path);
       setProgress(null);
@@ -282,12 +283,12 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
     <div className="editor">
       <div className="editor-head">
         <button className="btn ghost" onClick={requestClose}>
-          <Icon name="back" /> Back
+          <Icon name="back" /> {t("Back")}
         </button>
         <div className="editor-title">
           <strong>
             {clip.name}
-            {dirty && <span className="unsaved-dot" title="Unsaved changes" />}
+            {dirty && <span className="unsaved-dot" title={t("Unsaved changes")} />}
           </strong>
           {info && (
             <span className="muted">
@@ -297,7 +298,7 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
         </div>
         <div className="spacer" />
         <button className={`btn ghost ${more ? "on" : ""}`} onClick={() => setMore(!more)}>
-          <Icon name="settings" /> {more ? "Fewer edits" : "More edits"}
+          <Icon name="settings" /> {more ? t("Fewer edits") : t("More edits")}
         </button>
       </div>
 
@@ -333,7 +334,7 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
           )}
 
           <div className="trim-bar">
-            <button className="play-btn" onClick={togglePlay} title="Play / pause (Space)">
+            <button className="play-btn" onClick={togglePlay} title={t("Play / pause (Space)")}>
               <Icon name={playing ? "pause" : "play"} size={18} />
             </button>
             <VolumeControl />
@@ -342,22 +343,22 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
             </span>
             {more && (
               <div className="toolgroup">
-                <button className="tool" onClick={doSplit} title="Split at playhead (S)"><Icon name="scissors" /> Split</button>
-                <button className="tool" onClick={doToggle} title="Remove / restore the section under the playhead (Delete)">
-                  <Icon name={cuts?.removed[selected] ? "restore" : "trash"} /> {cuts?.removed[selected] ? "Restore" : "Remove"}
+                <button className="tool" onClick={doSplit} title={t("Split at playhead (S)")}><Icon name="scissors" /> {t("Split")}</button>
+                <button className="tool" onClick={doToggle} title={t("Remove / restore the section under the playhead (Delete)")}>
+                  <Icon name={cuts?.removed[selected] ? "restore" : "trash"} /> {cuts?.removed[selected] ? t("Restore") : t("Remove")}
                 </button>
-                <button className="icon-btn" onClick={undo} disabled={!hist?.past.length} title="Undo (Ctrl+Z)"><Icon name="undo" /></button>
-                <button className="icon-btn" onClick={redo} disabled={!hist?.future.length} title="Redo (Ctrl+Y)"><Icon name="redo" /></button>
+                <button className="icon-btn" onClick={undo} disabled={!hist?.past.length} title={t("Undo (Ctrl+Z)")}><Icon name="undo" /></button>
+                <button className="icon-btn" onClick={redo} disabled={!hist?.future.length} title={t("Redo (Ctrl+Y)")}><Icon name="redo" /></button>
               </div>
             )}
             <div className="spacer" />
             <span className="trim-len">
-              <span className="muted">Clip length</span> <strong>{fmtTime(outLen, true)}</strong>
+              <span className="muted">{t("Clip length")}</span> <strong>{fmtTime(outLen, true)}</strong>
             </span>
             {progress !== null ? (
               <div className="progress inline">
                 <div style={{ width: `${Math.round(progress * 100)}%` }} />
-                <span>Saving… {Math.round(progress * 100)}%</span>
+                <span>{t("Saving…")} {Math.round(progress * 100)}%</span>
               </div>
             ) : (
               <div className="save-split">
@@ -365,25 +366,25 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
                   className="btn primary"
                   onClick={() => doExport()}
                   disabled={!segments.length || !dirty}
-                  title={!dirty ? "Drag the handles to trim first" : "Save the edit as a new clip (the original stays)"}
+                  title={!dirty ? t("Drag the handles to trim first") : t("Save the edit as a new clip (the original stays)")}
                 >
-                  <Icon name="export" /> Save as copy
+                  <Icon name="export" /> {t("Save as copy")}
                 </button>
-                <button className="btn primary caret" onClick={() => setSaveMenu(!saveMenu)} disabled={!segments.length} aria-label="More save options">
+                <button className="btn primary caret" onClick={() => setSaveMenu(!saveMenu)} disabled={!segments.length} aria-label={t("More save options")}>
                   <Icon name="chevronDown" />
                 </button>
                 {saveMenu && (
                   <div className="menu up">
                     <button className="menu-item" onClick={() => doExport({ replace: true })} disabled={!dirty}>
                       <Icon name="edit" size={18} />
-                      <span><strong>Overwrite original</strong><small>Replace this clip with the edit</small></span>
+                      <span><strong>{t("Overwrite original")}</strong><small>{t("Replace this clip with the edit")}</small></span>
                     </button>
                     <div className="menu-sep" />
-                    <div className="menu-label">Compress to fit</div>
+                    <div className="menu-label">{t("Compress to fit")}</div>
                     {SIZE_TARGETS.map((mb) => (
                       <button key={mb} className="menu-item" onClick={() => doExport({ targetMb: mb })}>
                         <Icon name="export" size={18} />
-                        <span><strong>Under {mb} MB</strong><small>Lowers bitrate, then resolution, only as needed</small></span>
+                        <span><strong>{t("Under {mb} MB", { mb })}</strong><small>{t("Lowers bitrate, then resolution, only as needed")}</small></span>
                       </button>
                     ))}
                   </div>
@@ -392,18 +393,18 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
             )}
           </div>
           <div className="hints muted">
-            <span>Drag the handles to trim</span>
-            <span><kbd>I</kbd>/<kbd>O</kbd> set start/end at the playhead</span>
-            <span><kbd>Space</kbd> play</span>
-            <span><kbd>←</kbd><kbd>→</kbd> frame step</span>
-            {more && <span><kbd>S</kbd> split · <kbd>Del</kbd> remove section</span>}
+            <span>{t("Drag the handles to trim")}</span>
+            <span><kbd>I</kbd>/<kbd>O</kbd> {t("set start/end at the playhead")}</span>
+            <span><kbd>{t("Space")}</kbd> {t("play")}</span>
+            <span><kbd>←</kbd><kbd>→</kbd> {t("frame step")}</span>
+            {more && <span><kbd>S</kbd> {t("split")} · <kbd>Del</kbd> {t("remove section")}</span>}
           </div>
         </div>
 
         {more && (
           <aside className="panel">
             <section>
-              <h3>Speed</h3>
+              <h3>{t("Speed")}</h3>
               <div className="seg wrap">
                 {SPEEDS.map((s) => (
                   <button key={s} className={speed === s ? "on" : ""} onClick={() => setSpeed(s)}>{s}×</button>
@@ -411,9 +412,9 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
               </div>
             </section>
             <section>
-              <h3>Clip volume</h3>
+              <h3>{t("Clip volume")}</h3>
               <div className="row">
-                <button className={`icon-btn ${mute ? "on" : ""}`} onClick={() => setMute(!mute)} title={mute ? "Unmute" : "Mute"} disabled={info && !info.hasAudio}>
+                <button className={`icon-btn ${mute ? "on" : ""}`} onClick={() => setMute(!mute)} title={mute ? t("Unmute") : t("Mute")} disabled={info && !info.hasAudio}>
                   <Icon name={mute ? "mute" : "volume"} />
                 </button>
                 <input type="range" min={0} max={2} step={0.05} value={volume} disabled={mute} onChange={(e) => setVolume(+e.target.value)} />
@@ -421,34 +422,34 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
               </div>
             </section>
             <section>
-              <h3>Crop</h3>
+              <h3>{t("Crop")}</h3>
               <div className="seg wrap">
                 {ASPECTS.map((a) => (
-                  <button key={a.id} className={aspect === a.id ? "on" : ""} onClick={() => setAspect(a.id)}>{a.label}</button>
+                  <button key={a.id} className={aspect === a.id ? "on" : ""} onClick={() => setAspect(a.id)}>{t(a.label)}</button>
                 ))}
               </div>
               {aspect !== "original" && (
                 <>
                   <div className="row">
-                    <span className="muted small">Position</span>
+                    <span className="muted small">{t("Position")}</span>
                     <input type="range" min={0} max={1} step={0.01} value={cropPos} onChange={(e) => setCropPos(+e.target.value)} />
                   </div>
-                  <p className="muted small">Tip: drag the highlighted area on the video.</p>
+                  <p className="muted small">{t("Tip: drag the highlighted area on the video.")}</p>
                 </>
               )}
             </section>
             <section>
-              <h3>Resolution</h3>
+              <h3>{t("Resolution")}</h3>
               <div className="seg">
                 {HEIGHTS.map((h) => (
-                  <button key={h.v} className={outputHeight === h.v ? "on" : ""} onClick={() => setOutputHeight(h.v)}>{h.label}</button>
+                  <button key={h.v} className={outputHeight === h.v ? "on" : ""} onClick={() => setOutputHeight(h.v)}>{t(h.label)}</button>
                 ))}
               </div>
             </section>
             <section>
-              <h3>File name</h3>
+              <h3>{t("File name")}</h3>
               <input className="block-input" value={exportName} onChange={(e) => setExportName(e.target.value)} />
-              <p className="muted small">Saved as a new file next to the original. The original is never changed.</p>
+              <p className="muted small">{t("Saved as a new file next to the original. The original is never changed.")}</p>
             </section>
           </aside>
         )}
@@ -640,7 +641,7 @@ function TrimTimeline(props: {
               key={k}
               className="bound"
               style={{ left: pct(b) }}
-              title="Drag to adjust · double-click to merge"
+              title={t("Drag to adjust · double-click to merge")}
               onPointerDown={(e) => begin(e, { kind: "bound", i: k + 1 })}
               onDoubleClick={() => props.onRemoveBound(k + 1)}
             />
@@ -650,10 +651,10 @@ function TrimTimeline(props: {
         <div className="trim-dim" style={{ left: 0, width: pct(trim.start) }} />
         <div className="trim-dim" style={{ left: pct(trim.end), right: 0 }} />
         <div className="trim-window" style={{ left: pct(trim.start), width: pct(trim.end - trim.start) }}>
-          <div className="trim-handle left" onPointerDown={(e) => begin(e, { kind: "start" })} title="Drag to set the start (I)">
+          <div className="trim-handle left" onPointerDown={(e) => begin(e, { kind: "start" })} title={t("Drag to set the start (I)")}>
             <span />
           </div>
-          <div className="trim-handle right" onPointerDown={(e) => begin(e, { kind: "end" })} title="Drag to set the end (O)">
+          <div className="trim-handle right" onPointerDown={(e) => begin(e, { kind: "end" })} title={t("Drag to set the end (O)")}>
             <span />
           </div>
         </div>

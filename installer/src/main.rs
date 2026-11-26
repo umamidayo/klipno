@@ -7,7 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -137,9 +137,34 @@ fn ps_quote(p: &Path) -> String {
 }
 
 /// Closes a running Klipno (its recorders exit with it) so its files can be replaced or removed.
+/// Closes a running Klipno. Waits for it to quit on its own first (an update closes it right
+/// after starting this installer), then force-closes only klipno.exe itself. Never `/T`: that
+/// kills Klipno's child processes, and an installer started by Klipno's "Install update" is one
+/// of them, so the update killed itself and Klipno stayed on the old version. (Klipno's own
+/// FFmpeg processes end with it anyway: they're in a job that closes with Klipno.)
 fn stop_klipno() {
-    let _ = hidden("taskkill").args(["/F", "/T", "/IM", "klipno.exe"]).status();
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while klipno_running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    if klipno_running() {
+        log("Klipno didn't close by itself; closing it");
+        let _ = hidden("taskkill").args(["/F", "/IM", "klipno.exe"]).status();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+}
+
+/// A short log of what setup did, in %TEMP%\klipno-setup.log (kept small), for when an
+/// update doesn't seem to take.
+fn log(msg: &str) {
+    let path = std::env::temp_dir().join("klipno-setup.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = writeln!(f, "[{secs}] {VERSION}: {msg}");
+    }
 }
 
 fn klipno_running() -> bool {
@@ -226,6 +251,16 @@ async fn install(app: AppHandle, dir: String, desktop: bool, start_menu: bool) -
 }
 
 fn do_install(app: &AppHandle, dir: &Path, desktop: bool, start_menu: bool) -> io::Result<PathBuf> {
+    log(&format!("installing to {} (args: {:?})", dir.display(), std::env::args().skip(1).collect::<Vec<_>>()));
+    let r = install_files(app, dir, desktop, start_menu);
+    match &r {
+        Ok(_) => log("installed"),
+        Err(e) => log(&format!("install failed: {e}")),
+    }
+    r
+}
+
+fn install_files(app: &AppHandle, dir: &Path, desktop: bool, start_menu: bool) -> io::Result<PathBuf> {
     progress(app, 0.0, "Getting ready…");
     stop_klipno();
     std::fs::create_dir_all(dir)?;
@@ -291,6 +326,7 @@ fn do_install(app: &AppHandle, dir: &Path, desktop: bool, start_menu: bool) -> i
 #[tauri::command]
 fn launch(app: AppHandle, dir: String) {
     let exe = PathBuf::from(dir).join("klipno.exe");
+    log(&format!("starting {}", exe.display()));
     let _ = Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))).creation_flags(DETACHED_PROCESS).spawn();
     app.exit(0);
 }

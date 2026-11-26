@@ -9,6 +9,16 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.9.0",
+    date: "2026-11-26",
+    headline: "Klipno in Spanish, Japanese, Korean and Thai",
+    notes: [
+      { title: "Languages", text: "Klipno now speaks Español, 日本語, 한국어 and ไทย. It follows Windows by default; pick a language in Settings → General or on the welcome screen." },
+      { title: "Updates", text: "Fixed updates that closed Klipno but left the old version installed." },
+      { title: "Microphone", text: "A mic that stops sending sound (unplugged, reset, or muted by Windows) is reopened by itself, so clips don't end up with a silent mic." },
+    ],
+  },
+  {
     version: "0.8.1",
     date: "2026-11-26",
     headline: "Push to talk and toggle fixes, and a mic test that tries your keys",

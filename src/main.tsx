@@ -6,6 +6,7 @@ import Overlay from "./views/Overlay";
 import { ConfirmProvider } from "./components/Confirm";
 import { api } from "./lib/api";
 import { applyCachedTheme, applyTheme } from "./lib/theme";
+import { setLanguage } from "./lib/i18n";
 import "./styles.css";
 
 // Suppress the browser context menu so it feels like a native app.
@@ -16,8 +17,14 @@ window.addEventListener("contextmenu", (e) => {
 const isOverlay = getCurrentWindow().label === "overlay";
 if (isOverlay) document.documentElement.classList.add("overlay-root");
 applyCachedTheme();
-api.getSettings().then((s) => applyTheme(s)).catch(() => {});
+// Render once the language is loaded so nothing flashes in English.
+api
+  .getSettings()
+  .then((s) => (applyTheme(s), setLanguage(s.language)))
+  .catch(() => {})
+  .finally(render);
 
+function render() {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     {isOverlay ? (
@@ -29,3 +36,4 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     )}
   </React.StrictMode>,
 );
+}

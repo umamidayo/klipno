@@ -117,8 +117,39 @@ pub fn install(setup_url: &str, checksum_url: &str) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&file);
         return Err(anyhow!("The download didn't match the release's checksum, so it wasn't run. Try again later."));
     }
-    std::process::Command::new(&file).arg("--update").spawn().context("Couldn't start the installer")?;
+    spawn_detached(&file, &["--update"])?;
     Ok(file)
+}
+
+/// Starts `exe` so it outlives Klipno. Klipno's job object kills every child when Klipno exits
+/// (see `winutil::kill_children_on_exit`), which used to kill the installer right after the
+/// app closed for the update, leaving the old version in place.
+fn spawn_detached(exe: &Path, args: &[&str]) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let direct = std::process::Command::new(exe).args(args).creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS).spawn();
+    match direct {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // Breakaway is refused when Klipno also sits in an outer job that doesn't allow it
+            // (some launchers do this). WMI creates the process from its own service instead,
+            // outside every job of ours.
+            klog!("[update] couldn't start the installer outside the job ({e}); using WMI");
+            let quote = |s: &str| s.replace('\'', "''");
+            let script = format!(
+                "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = '\"{}\" {}' }}; exit $r.ReturnValue",
+                quote(&exe.display().to_string()),
+                quote(&args.join(" "))
+            );
+            let st = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+                .creation_flags(0x0800_0000)
+                .status()
+                .context("Couldn't start the installer")?;
+            if st.success() { Ok(()) } else { Err(anyhow!("Couldn't start the installer (WMI error {:?})", st.code())) }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +189,51 @@ mod tests {
         let u = check("0.0.1").unwrap();
         println!("{u:?}");
         assert!(!u.latest.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod detach_probe {
+    use std::process::Command;
+    use std::time::Duration;
+
+    fn writer(tag: &str) -> (std::path::PathBuf, Vec<String>) {
+        let marker = std::env::temp_dir().join(format!("klipno_probe_{tag}.txt"));
+        let script = format!("Start-Sleep 3; Set-Content -Path '{}' -Value ok", marker.display());
+        (marker, vec!["-NoProfile".into(), "-Command".into(), script])
+    }
+
+    /// The update installer must outlive Klipno's kill-on-close job (as when Klipno closes for
+    /// the update). Run with: cargo test detached_child_outlives_job -- --ignored
+    #[test]
+    #[ignore]
+    fn detached_child_outlives_job() {
+        let ps = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        if let Ok(mode) = std::env::var("KLIPNO_PROBE_CHILD") {
+            // In a kill-on-close job like Klipno's; returning ends this process and the job.
+            assert!(crate::winutil::kill_children_on_exit());
+            let (_, args) = writer(&mode);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            if mode == "detached" {
+                super::spawn_detached(&ps, &args).unwrap();
+            } else {
+                Command::new(&ps).args(&args).spawn().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            return;
+        }
+        let me = std::env::current_exe().unwrap();
+        for mode in ["detached", "plain"] {
+            let _ = std::fs::remove_file(writer(mode).0);
+            let st = Command::new(&me)
+                .args(["updates::detach_probe::detached_child_outlives_job", "--ignored", "--exact"])
+                .env("KLIPNO_PROBE_CHILD", mode)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(writer("detached").0.exists(), "the detached installer must survive the job closing");
+        assert!(!writer("plain").0.exists(), "control: an ordinary child is killed with the job");
     }
 }

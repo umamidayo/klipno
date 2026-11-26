@@ -69,6 +69,7 @@ import {
 import { Icon } from "../components/Icon";
 import { useConfirm } from "../components/Confirm";
 import type { ToastApi } from "../components/Toasts";
+import { lang, mark, t as tr } from "../lib/i18n";
 
 const STORE_KEY = "klipno.editProject";
 const NAME_KEY = "klipno.editName";
@@ -149,7 +150,7 @@ function save(key: string, value: string) {
 }
 
 const fileName = (p: string) => p.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? p;
-const itemName = (m: Media, nameOf: (p: string) => string) => ((m as VideoItem).text ? (m as VideoItem).text!.content || "Text" : nameOf(m.file));
+const itemName = (m: Media, nameOf: (p: string) => string) => ((m as VideoItem).text ? (m as VideoItem).text!.content || tr("Text") : nameOf(m.file));
 
 /** Length of a media file (cached per path; images have none). */
 const durationCache = new Map<string, number>();
@@ -219,7 +220,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   const undo = () => setHist((h) => (h.past.length ? { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] } : h));
   const redo = () => setHist((h) => (h.future.length ? { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) } : h));
   useEffect(() => save(STORE_KEY, JSON.stringify(project)), [project]);
-  const [name, setName] = useState(() => load(NAME_KEY, "My edit", (s) => s));
+  const [name, setName] = useState(() => load(NAME_KEY, tr("My edit"), (s) => s));
   useEffect(() => save(NAME_KEY, name), [name]);
   const [layoutSizes, setLayoutSizes] = useState(() => load<{ panel: number; timeline: number }>(LAYOUT_KEY, { panel: 320, timeline: 300 }, (s) => ({ panel: 320, timeline: 300, ...JSON.parse(s) })));
   useEffect(() => save(LAYOUT_KEY, JSON.stringify(layoutSizes)), [layoutSizes]);
@@ -227,7 +228,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   // ---- library
   const [clips, setClips] = useState<Clip[] | null>(null);
   useEffect(() => {
-    api.listClips().then((all) => setClips(all.filter((c) => c.folder !== MONTAGE_FOLDER))).catch((e) => toasts.push({ kind: "error", title: "Couldn't list clips", body: errText(e) }));
+    api.listClips().then((all) => setClips(all.filter((c) => c.folder !== MONTAGE_FOLDER))).catch((e) => toasts.push({ kind: "error", title: tr("Couldn't list clips"), body: errText(e) }));
   }, [version, toasts]);
   const byPath = useMemo(() => new Map((clips ?? []).map((c) => [c.path, c])), [clips]);
   const reloadClips = useCallback(() => api.listClips().then((all) => setClips(all.filter((c) => c.folder !== MONTAGE_FOLDER))).catch(() => {}), []);
@@ -300,10 +301,10 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   }, []);
   /** Points everything that used a missing file at the file picked instead. */
   const relink = async (old: string) => {
-    const f = await open({ title: `Find ${old.split(/[\\/]/).pop()}`, filters: [{ name: "Media", extensions: [...MEDIA_EXTS, ...AUDIO_EXTS] }] });
+    const f = await open({ title: tr("Find {name}", { name: old.split(/[\\/]/).pop()! }), filters: [{ name: tr("Media"), extensions: [...MEDIA_EXTS, ...AUDIO_EXTS] }] });
     if (typeof f !== "string") return;
     commit((p) => ({ ...p, video: p.video.map((m) => (m.file === old ? { ...m, file: f } : m)), audio: p.audio.map((m) => (m.file === old ? { ...m, file: f } : m)) }));
-    toasts.push({ kind: "success", title: "Found it", body: "Everything that used the missing file now uses this one." });
+    toasts.push({ kind: "success", title: tr("Found it"), body: tr("Everything that used the missing file now uses this one.") });
     window.setTimeout(() => checkRef.current(), 200);
   };
   /** Right-click "Add at the playhead" from the side panel: the lowest unlocked track there's room on. */
@@ -384,7 +385,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   const dropTrack = async (kind: TrackKind, i: number) => {
     const n = (kind === "video" ? project.video : project.audio).filter((m) => m.track === i).length;
     const label = `${kind === "video" ? "V" : "A"}${i + 1}`;
-    if (n && !(await confirm({ title: `Remove track ${label}?`, body: `Its ${n} item${n === 1 ? "" : "s"} go with it. You can undo this (Ctrl+Z).`, confirmLabel: "Remove track", danger: true }))) return;
+    if (n && !(await confirm({ title: tr("Remove track {label}?", { label }), body: n === 1 ? tr("Its 1 item goes with it. You can undo this (Ctrl+Z).") : tr("Its {n} items go with it. You can undo this (Ctrl+Z).", { n }), confirmLabel: tr("Remove track"), danger: true }))) return;
     commit((p) => removeTrack(p, kind, i));
     setSel(NONE);
   };
@@ -417,7 +418,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
     });
   const lockedTrack = (list: ListKey, track: number) => {
     if (!isLocked(project, list, track)) return false;
-    toasts.push({ kind: "info", title: `${list === "video" ? "V" : "A"}${track + 1} is locked`, body: "Unlock it (the padlock on the track) to change what's on it." });
+    toasts.push({ kind: "info", title: tr("{track} is locked", { track: `${list === "video" ? "V" : "A"}${track + 1}` }), body: tr("Unlock it (the padlock on the track) to change what's on it.") });
     return true;
   };
   const insertVideo = async (path: string, at: number, track: number) => {
@@ -429,7 +430,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
       commit((p) => ({ ...p, video: [...p.video, { file: path, at: fitAt(p, track, end, Math.max(0, at)), start: 0, end, volume: 1, track, transition: "fade" }] }));
       setSel(one("video", i));
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't add that", body: errText(e) });
+      toasts.push({ kind: "error", title: tr("Couldn't add that"), body: errText(e) });
     }
   };
   const insertSound = async (path: string, at: number, track: number) => {
@@ -462,7 +463,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   const addEffect = (i: number, type: string) => {
     const v = project.video[i];
     if (!v) return;
-    if (v.effects?.some((e) => e.type === type)) return toasts.push({ kind: "info", title: `It already has ${effectDef(type)?.label ?? type}` });
+    if (v.effects?.some((e) => e.type === type)) return toasts.push({ kind: "info", title: tr("It already has {effect}", { effect: tr(effectDef(type)?.label ?? type) }) });
     updateList("video", i, { effects: [...(v.effects ?? []), newEffect(type)] });
     setSel(one("video", i));
   };
@@ -537,20 +538,20 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
       q = { ...q, [r.list]: (q[r.list] as Media[]).map((x, k) => (k === r.i ? next : x)) };
     }
     if (q !== project) commit(q);
-    if (blocked) toasts.push({ kind: "info", title: "Not enough room", body: "Slowing it down makes it longer than the space before the next clip on its track. Move that clip first." });
+    if (blocked) toasts.push({ kind: "info", title: tr("Not enough room"), body: tr("Slowing it down makes it longer than the space before the next clip on its track. Move that clip first.") });
   };
   const pasteEffects = (refs: Ref[]) => {
     if (!fxClip) return;
     const targets = refs.filter((r) => r.list === "video" && project.video[r.i]);
-    if (!targets.length) return toasts.push({ kind: "info", title: "Select a clip to paste the effects onto" });
+    if (!targets.length) return toasts.push({ kind: "info", title: tr("Select a clip to paste the effects onto") });
     commit((p) => ({ ...p, video: p.video.map((m, k) => (targets.some((r) => r.i === k) ? { ...m, effects: copyEffects(fxClip, m) } : m)) }));
-    toasts.push({ kind: "success", title: `Effects pasted onto ${targets.length} clip${targets.length === 1 ? "" : "s"}` });
+    toasts.push({ kind: "success", title: targets.length === 1 ? tr("Effects pasted onto 1 clip") : tr("Effects pasted onto {n} clips", { n: targets.length }) });
   };
   const copyEffectsOf = (r: Ref) => {
     const m = project[r.list][r.i];
-    if (!m?.effects?.some((e) => e.type !== "text" && e.type !== "volume")) return toasts.push({ kind: "info", title: "That clip has no effects to copy" });
+    if (!m?.effects?.some((e) => e.type !== "text" && e.type !== "volume")) return toasts.push({ kind: "info", title: tr("That clip has no effects to copy") });
     setFxClip(m);
-    toasts.push({ kind: "success", title: "Effects copied", body: "Right-click other clips (or Ctrl+Alt+V) to paste them." });
+    toasts.push({ kind: "success", title: tr("Effects copied"), body: tr("Right-click other clips (or Ctrl+Alt+V) to paste them.") });
   };
   const setLink = (refs: Ref[], on: boolean) => {
     const id = Math.random().toString(36).slice(2, 10);
@@ -578,7 +579,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   };
   const splitItem = (list: ListKey, i: number, at: number) => {
     const next = linked ? splitLinked(project, list, i, at) : split(project, list, i, at);
-    if (!next) return toasts.push({ kind: "info", title: "Too close to the edge to split" });
+    if (!next) return toasts.push({ kind: "info", title: tr("Too close to the edge to split") });
     commit(next);
     setSel(one(list, i + 1));
   };
@@ -590,7 +591,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
       const top = project.video.map((m, i) => ({ m, i })).filter(({ m }) => on(m) && !isLocked(project, "video", m.track)).sort((a, b) => b.m.track - a.m.track)[0];
       targets = top ? [{ list: "video", i: top.i }] : [];
     }
-    if (!targets.length) return toasts.push({ kind: "info", title: "Nothing to split at the playhead" });
+    if (!targets.length) return toasts.push({ kind: "info", title: tr("Nothing to split at the playhead") });
     // Later items first, so earlier indices stay valid as pieces are inserted. A linked partner
     // splits along with its clip, so it's dropped from the list if both were picked.
     if (linked) targets = targets.filter((r) => !targets.some((o) => o !== r && project[o.list][o.i].link && project[o.list][o.i].link === project[r.list][r.i].link && (o.list === "video" ? 0 : 1) < (r.list === "video" ? 0 : 1)));
@@ -602,7 +603,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
     if (isStill(v)) return;
     commit((p) => detachAudio(p, i));
     setSel(one("audio", project.audio.length));
-    toasts.push({ kind: "success", title: "Audio detached", body: "It's on its own audio track now; the clip is muted." });
+    toasts.push({ kind: "success", title: tr("Audio detached"), body: tr("It's on its own audio track now; the clip is muted.") });
   };
   /** The title card sits at the start of V1: turning it on or off moves everything along. */
   const setTitle = (title: Project["title"], mergeKey?: string) =>
@@ -619,23 +620,23 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   const hasContent = project.video.length + project.audio.length > 0;
   const unsaved = savedName ? project !== savedRef.current || name !== savedName : hasContent;
   const saveProject = async (copy = false, quiet = false) => {
-    const target = (copy ? `${name} copy` : name).trim() || "My edit";
+    const target = (copy ? tr("{name} copy", { name }) : name).trim() || tr("My edit");
     try {
       if (!quiet && (copy || target !== savedName)) {
         const taken = (await api.listProjects()).some((x) => x.name.toLowerCase() === target.toLowerCase());
-        if (taken && !(await confirm({ title: `Replace "${target}"?`, body: "There's already a saved edit with that name.", confirmLabel: "Replace", danger: true }))) return;
+        if (taken && !(await confirm({ title: tr("Replace \"{name}\"?", { name: target }), body: tr("There's already a saved edit with that name."), confirmLabel: tr("Replace"), danger: true }))) return;
       }
       setSaving(true);
       const saved = await api.saveProject(target, JSON.stringify({ app: "klipno", version: 1, project }));
-      if (copy) return toasts.push({ kind: "success", title: `Saved a copy as "${saved}"` });
+      if (copy) return toasts.push({ kind: "success", title: tr("Saved a copy as \"{name}\"", { name: saved }) });
       // Saving under a new name renames the edit.
       if (savedName && savedName.toLowerCase() !== saved.toLowerCase()) await api.deleteProject(savedName).catch(() => {});
       savedRef.current = project;
       setSavedName(saved);
       setName(saved);
-      if (!quiet) toasts.push({ kind: "success", title: `Saved "${saved}"`, body: "It saves itself as you keep editing." });
+      if (!quiet) toasts.push({ kind: "success", title: tr("Saved \"{name}\"", { name: saved }), body: tr("It saves itself as you keep editing.") });
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't save the edit", body: errText(e) });
+      toasts.push({ kind: "error", title: tr("Couldn't save the edit"), body: errText(e) });
     } finally {
       setSaving(false);
     }
@@ -651,7 +652,7 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   useEffect(() => save(CLOSED_KEY, JSON.stringify(closed)), [closed]);
   const remember = (n: string | null) => n && setClosed((c) => [n, ...c.filter((x) => x !== n)].slice(0, 10));
   const openProject = async (n: string) => {
-    if (!savedName && hasContent && !(await confirm({ title: `Open "${n}"?`, body: "This edit was never saved, so it will be replaced. You can undo this (Ctrl+Z).", confirmLabel: "Open" }))) return;
+    if (!savedName && hasContent && !(await confirm({ title: tr("Open \"{name}\"?", { name: n }), body: tr("This edit was never saved, so it will be replaced. You can undo this (Ctrl+Z)."), confirmLabel: tr("Open") }))) return;
     try {
       const data = JSON.parse(await api.loadProject(n));
       const p = migrate(data.project ?? data);
@@ -667,17 +668,17 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
       setProps(null);
       setProjectsOpen(false);
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't open that edit", body: errText(e) });
+      toasts.push({ kind: "error", title: tr("Couldn't open that edit"), body: errText(e) });
     }
   };
   const newProject = async () => {
-    if (!savedName && hasContent && !(await confirm({ title: "Start a new edit?", body: "This edit was never saved, so the timeline is cleared. You can undo this.", confirmLabel: "Start new" }))) return;
+    if (!savedName && hasContent && !(await confirm({ title: tr("Start a new edit?"), body: tr("This edit was never saved, so the timeline is cleared. You can undo this."), confirmLabel: tr("Start new") }))) return;
     if (savedName && unsaved) await saveProject(false, true);
     remember(savedName);
     commit(emptyProject());
     savedRef.current = null;
     setSavedName(null);
-    setName("My edit");
+    setName(tr("My edit"));
     setT(0);
     setSel(NONE);
     setProps(null);
@@ -691,13 +692,13 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
       x: r.left,
       y: r.bottom + 4,
       entries: [
-        { label: "New edit", icon: "plus", onClick: newProject },
-        { label: "Open…", icon: "folder", onClick: () => setProjectsOpen(true) },
-        { label: "Open recent", icon: "clock", disabled: !recent.some((x) => x.name !== savedName), sub: recent.filter((x) => x.name !== savedName).slice(0, 10).map((x) => ({ label: x.name, hint: new Date(x.modified).toLocaleDateString([], { month: "short", day: "numeric" }), onClick: () => openProject(x.name) })) },
-        ...(lastClosed ? [{ label: `Reopen "${lastClosed}"`, icon: "restore", onClick: () => openProject(lastClosed) }] : []),
+        { label: tr("New edit"), icon: "plus", onClick: newProject },
+        { label: tr("Open…"), icon: "folder", onClick: () => setProjectsOpen(true) },
+        { label: tr("Open recent"), icon: "clock", disabled: !recent.some((x) => x.name !== savedName), sub: recent.filter((x) => x.name !== savedName).slice(0, 10).map((x) => ({ label: x.name, hint: new Date(x.modified).toLocaleDateString(lang(), { month: "short", day: "numeric" }), onClick: () => openProject(x.name) })) },
+        ...(lastClosed ? [{ label: tr("Reopen \"{name}\"", { name: lastClosed }), icon: "restore", onClick: () => openProject(lastClosed) }] : []),
         { sep: true },
-        { label: savedName ? "Save" : "Save…", icon: "check", hint: "Ctrl+S", onClick: () => saveProject() },
-        { label: "Save a copy", icon: "plus", hint: "Ctrl+Shift+S", onClick: () => saveProject(true) },
+        { label: savedName ? tr("Save") : tr("Save…"), icon: "check", hint: "Ctrl+S", onClick: () => saveProject() },
+        { label: tr("Save a copy"), icon: "plus", hint: "Ctrl+Shift+S", onClick: () => saveProject(true) },
       ],
     });
   };
@@ -769,18 +770,18 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   const doExport = async (c: ExportChoice) => {
     setExportOpen(false);
     setPlaying(false);
-    setExporting({ pct: 0, label: "Preparing…" });
+    setExporting({ pct: 0, label: mark("Preparing…") });
     const started = performance.now();
     exportStart.current = started;
     const un = await listen<{ pct: number; label: string }>("edit-progress", (e) => setExporting(e.payload));
     try {
       const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
       const out = await api.exportProject({ ...project, accent, range: c.useRange ? project.range : null, width: c.width, height: c.height, fps: c.fps }, c.fileName, { quality: c.quality, codec: c.codec, audioKbps: c.audioKbps });
-      toasts.push({ kind: "success", title: "Video exported", body: out.split(/[\\/]/).pop(), action: { label: "Show", run: () => api.showInFolder(out) } });
+      toasts.push({ kind: "success", title: tr("Video exported"), body: out.split(/[\\/]/).pop(), action: { label: tr("Show"), run: () => api.showInFolder(out) } });
       learnRenderRate(estimateRender({ ...project, range: c.useRange ? project.range : null }, c.width || 1920, c.height || 1080, c.fps || 30, c.useRange && project.range ? project.range[1] - project.range[0] : tot).work, (performance.now() - started) / 1000);
       onExported(out);
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't export", body: errText(e) });
+      toasts.push({ kind: "error", title: tr("Couldn't export"), body: errText(e) });
     } finally {
       un();
       setExporting(null);
@@ -790,25 +791,25 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
   return (
     <div className="studio2">
       <header className="studio-bar">
-        <button className="btn ghost" onClick={projectsMenu} title="New, open and save edits"><Icon name="folder" /> Edits <Icon name="chevronDown" size={13} /></button>
-        <input className="project-name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && saveProject()} aria-label="Edit name" maxLength={80} />
-        <span className={`save-state ${unsaved ? "unsaved" : ""}`} title={savedName ? "Saved edits save themselves as you work" : "Ctrl+S saves this edit so you can come back to it"}>
-          {saving ? "Saving…" : !savedName ? (hasContent ? "Not saved" : "") : unsaved ? "Unsaved changes" : "Saved"}
+        <button className="btn ghost" onClick={projectsMenu} title={tr("New, open and save edits")}><Icon name="folder" /> {tr("Edits")} <Icon name="chevronDown" size={13} /></button>
+        <input className="project-name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && saveProject()} aria-label={tr("Edit name")} maxLength={80} />
+        <span className={`save-state ${unsaved ? "unsaved" : ""}`} title={savedName ? tr("Saved edits save themselves as you work") : tr("Ctrl+S saves this edit so you can come back to it")}>
+          {saving ? tr("Saving…") : !savedName ? (hasContent ? tr("Not saved") : "") : unsaved ? tr("Unsaved changes") : tr("Saved")}
         </span>
         <div className="spacer" />
-        <button className="btn ghost" onClick={() => setSettingsOpen(true)}><Icon name="settings" /> Project settings</button>
-        <button className="btn" onClick={() => setAuto(autoClips?.length ? autoClips : [])}><Icon name="wand" /> Auto-edit</button>
+        <button className="btn ghost" onClick={() => setSettingsOpen(true)}><Icon name="settings" /> {tr("Project settings")}</button>
+        <button className="btn" onClick={() => setAuto(autoClips?.length ? autoClips : [])}><Icon name="wand" /> {tr("Auto-edit")}</button>
         {exporting ? (
           <div className="progress inline">
             <div style={{ width: `${Math.round(exporting.pct * 100)}%` }} />
             <span>
-              {exporting.label} {Math.round(exporting.pct * 100)}%
-              {exporting.pct > 0.04 && exporting.pct < 1 && ` · ${fmtTime(((performance.now() - exportStart.current) / 1000) * ((1 - exporting.pct) / exporting.pct))} left`}
+              {tr(exporting.label)} {Math.round(exporting.pct * 100)}%
+              {exporting.pct > 0.04 && exporting.pct < 1 && tr(" · {time} left", { time: fmtTime(((performance.now() - exportStart.current) / 1000) * ((1 - exporting.pct) / exporting.pct)) })}
             </span>
           </div>
         ) : (
-          <button className="btn primary" onClick={() => setExportOpen(true)} disabled={!project.video.length} title="Choose what and how to export">
-            <Icon name="export" /> Export…
+          <button className="btn primary" onClick={() => setExportOpen(true)} disabled={!project.video.length} title={tr("Choose what and how to export")}>
+            <Icon name="export" /> {tr("Export…")}
           </button>
         )}
       </header>
@@ -1112,8 +1113,8 @@ function Preview({ project, t, total, playing, scrub, selected, guides, onGuides
 
   return (
     <div className="preview-stage">
-      <button className={`preview-tool ${g.show && (g.center || g.thirds || g.safe || g.grid) ? "on" : ""}`} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.right - 230, y: r.bottom + 4 }); }} title="Guides and snapping (G shows or hides them)">
-        <Icon name="grid" size={14} /> Guides
+      <button className={`preview-tool ${g.show && (g.center || g.thirds || g.safe || g.grid) ? "on" : ""}`} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.right - 230, y: r.bottom + 4 }); }} title={tr("Guides and snapping (G shows or hides them)")}>
+        <Icon name="grid" size={14} /> {tr("Guides")}
       </button>
       {menu && (
         <ContextMenu
@@ -1121,14 +1122,14 @@ function Preview({ project, t, total, playing, scrub, selected, guides, onGuides
           y={menu.y}
           onClose={() => setMenu(null)}
           entries={[
-            { sep: true, label: "Show on the video" },
-            { label: "Center lines", checked: g.center, onClick: () => toggle({ center: !g.center }) },
-            { label: "Rule of thirds", checked: g.thirds, onClick: () => toggle({ thirds: !g.thirds }) },
-            { label: "Safe margins (5% and 10%)", checked: g.safe, onClick: () => toggle({ safe: !g.safe }) },
-            { label: "Grid", icon: "grid", sub: [0, 2, 4, 6, 8, 12].map((n) => ({ label: n ? `${n} × ${n}` : "No grid", checked: g.grid === n, onClick: () => toggle({ grid: n }) })) },
+            { sep: true, label: tr("Show on the video") },
+            { label: tr("Center lines"), checked: g.center, onClick: () => toggle({ center: !g.center }) },
+            { label: tr("Rule of thirds"), checked: g.thirds, onClick: () => toggle({ thirds: !g.thirds }) },
+            { label: tr("Safe margins (5% and 10%)"), checked: g.safe, onClick: () => toggle({ safe: !g.safe }) },
+            { label: tr("Grid"), icon: "grid", sub: [0, 2, 4, 6, 8, 12].map((n) => ({ label: n ? `${n} × ${n}` : tr("No grid"), checked: g.grid === n, onClick: () => toggle({ grid: n }) })) },
             { sep: true },
-            { label: "Snap text to these lines", checked: g.snap, onClick: () => onGuides({ ...g, snap: !g.snap }) },
-            { label: g.show ? "Hide guides" : "Show guides", hint: "G", onClick: () => onGuides({ ...g, show: !g.show }) },
+            { label: tr("Snap text to these lines"), checked: g.snap, onClick: () => onGuides({ ...g, snap: !g.snap }) },
+            { label: g.show ? tr("Hide guides") : tr("Show guides"), hint: "G", onClick: () => onGuides({ ...g, show: !g.show }) },
           ]}
         />
       )}
@@ -1171,8 +1172,8 @@ function Preview({ project, t, total, playing, scrub, selected, guides, onGuides
       {!project.video.length && (
         <div className="preview-empty" onClick={(e) => e.stopPropagation()}>
           <Icon name="clip" size={30} />
-          <strong>Drag clips onto the timeline</strong>
-          <span>Clips, your own images and videos, sounds, text and effects: drag them from the panel on the left onto the tracks below.</span>
+          <strong>{tr("Drag clips onto the timeline")}</strong>
+          <span>{tr("Clips, your own images and videos, sounds, text and effects: drag them from the panel on the left onto the tracks below.")}</span>
         </div>
       )}
     </div>
@@ -1217,7 +1218,7 @@ function PreviewLayer({ item, index, selected, source, style, playing, volume, v
           onPointerDown={(e) => onTextDown(e, index, v.x, v.y)}
           onPointerEnter={() => onTextHover(true)}
           onPointerLeave={() => onTextHover(false)}
-          title="Drag to move · double-click the clip on the timeline to edit"
+          title={tr("Drag to move · double-click the clip on the timeline to edit")}
           style={{
             left: `${v.x * 100}%`,
             top: `${v.y * 100}%`,
@@ -1290,8 +1291,8 @@ function AudioMeter({ level, playing }: { level: number; playing: boolean }) {
   const pos = (v: number) => Math.max(0, Math.min(1, (db(v) + 60) / 66));
   const holdDb = db(s.hold);
   return (
-    <div className="audio-meter" title="Audio level at the playhead (peak, dB). Over 0 dB clips: turn something down.">
-      <button className={`meter-clip ${clipped ? "on" : ""}`} onClick={() => setClipped(false)} title={clipped ? "Something went over 0 dB (clipping). Click to reset." : "Lights up if the sound clips"} />
+    <div className="audio-meter" title={tr("Audio level at the playhead (peak, dB). Over 0 dB clips: turn something down.")}>
+      <button className={`meter-clip ${clipped ? "on" : ""}`} onClick={() => setClipped(false)} title={clipped ? tr("Something went over 0 dB (clipping). Click to reset.") : tr("Lights up if the sound clips")} />
       <div className="meter-bar">
         <div className="meter-cover" style={{ height: `${(1 - pos(s.shown)) * 100}%` }} />
         <i className="meter-hold" style={{ bottom: `${pos(s.hold) * 100}%`, opacity: s.hold > 1e-4 ? 1 : 0 }} />
@@ -1343,12 +1344,12 @@ function FontPicker({ value, onChange }: { value?: FontChoice; onChange: (f: Fon
   return (
     <div className="font-picker">
       <div className="row">
-        <button className="font-current" onClick={() => setOpen(!open)} style={fontCss(value)} title="Font">
-          <span>{value ? value.family : "Klipno Bold (default)"}</span>
+        <button className="font-current" onClick={() => setOpen(!open)} style={fontCss(value)} title={tr("Font")}>
+          <span>{value ? value.family : tr("Klipno Bold (default)")}</span>
           <Icon name="chevronDown" size={13} />
         </button>
         {value && styles.length > 1 && (
-          <select value={value.style} onChange={(e) => { const f = styles.find((s) => s.style === e.target.value)!; onChange({ family: f.family, style: f.style, file: f.file }); }} title="Style">
+          <select value={value.style} onChange={(e) => { const f = styles.find((s) => s.style === e.target.value)!; onChange({ family: f.family, style: f.style, file: f.file }); }} title={tr("Style")}>
             {styles.map((s) => (
               <option key={s.style} value={s.style}>{s.style}</option>
             ))}
@@ -1357,19 +1358,19 @@ function FontPicker({ value, onChange }: { value?: FontChoice; onChange: (f: Fon
       </div>
       {open && (
         <div className="font-list">
-          <input autoFocus placeholder="Search your fonts" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setOpen(false))} />
+          <input autoFocus placeholder={tr("Search your fonts")} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setOpen(false))} />
           <div className="font-rows">
-            <button className={`font-row ${!value ? "on" : ""}`} onClick={() => (onChange(undefined), setOpen(false))}>Klipno Bold (default)</button>
-            {all === null && <span className="muted small"><span className="spinner" /> Reading your fonts…</span>}
+            <button className={`font-row ${!value ? "on" : ""}`} onClick={() => (onChange(undefined), setOpen(false))}>{tr("Klipno Bold (default)")}</button>
+            {all === null && <span className="muted small"><span className="spinner" /> {tr("Reading your fonts…")}</span>}
             {shown.map((fam) => {
               const st = pick(families.get(fam)!);
               return (
-                <button key={fam} className={`font-row ${value?.family === fam ? "on" : ""}`} style={{ fontFamily: `"${fam}"` }} onClick={() => (onChange({ family: fam, style: st.style, file: st.file }), setOpen(false))} title={`${fam} · ${families.get(fam)!.length} style${families.get(fam)!.length === 1 ? "" : "s"}`}>
+                <button key={fam} className={`font-row ${value?.family === fam ? "on" : ""}`} style={{ fontFamily: `"${fam}"` }} onClick={() => (onChange({ family: fam, style: st.style, file: st.file }), setOpen(false))} title={`${fam} · ${families.get(fam)!.length === 1 ? tr("1 style") : tr("{n} styles", { n: families.get(fam)!.length })}`}>
                   {fam}
                 </button>
               );
             })}
-            {all !== null && !shown.length && <span className="muted small">No font matches.</span>}
+            {all !== null && !shown.length && <span className="muted small">{tr("No font matches.")}</span>}
           </div>
         </div>
       )}
@@ -1415,14 +1416,14 @@ function SidePanel({ width, tab, onTab, clips, media, sounds, folders, onMediaCh
       <div className="bin-tabs" role="tablist">
         {tabs.map((x) => (
           <button key={x.id} role="tab" aria-selected={tab === x.id} className={tab === x.id ? "on" : ""} onClick={() => onTab(x.id)}>
-            <Icon name={x.icon} size={14} /> {x.label}
+            <Icon name={x.icon} size={14} /> {tr(x.label)}
           </button>
         ))}
       </div>
       {tab !== "fx" && (
         <label className="search bin-search">
           <Icon name="search" />
-          <input placeholder={tab === "media" ? "Search clips and media" : "Search sounds"} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input placeholder={tab === "media" ? tr("Search clips and media") : tr("Search sounds")} value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
       )}
       {tab === "media" && <MediaTab clips={clips} media={media} q={q} onChanged={onMediaChanged} toasts={toasts} lib={lib} />}
@@ -1463,32 +1464,32 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
   const cardMenu = (e: React.MouseEvent, path: string, title: string, clip: Clip | undefined, remove: () => void) => {
     e.preventDefault();
     const gone = lib.missing.has(path);
-    const usedNote = lib.used.has(path) ? " It's used in this edit, which will show it as missing." : "";
+    const usedNote = lib.used.has(path) ? tr(" It's used in this edit, which will show it as missing.") : "";
     setMenu({
       x: e.clientX,
       y: e.clientY,
       entries: gone
-        ? [{ sep: true, label: "This file is missing" }, { label: "Refresh the list", icon: "restore", onClick: () => (clip ? lib.onClipsChanged() : onChanged()) }]
+        ? [{ sep: true, label: tr("This file is missing") }, { label: tr("Refresh the list"), icon: "restore", onClick: () => (clip ? lib.onClipsChanged() : onChanged()) }]
         : [
-            { label: "Add at the playhead", icon: "plus", onClick: () => lib.onAdd("video", path) },
-            ...(isImage(path) ? [] : [{ label: "Add only its sound", icon: "volume", onClick: () => lib.onAdd("audio", path) }]),
-            { label: "Show in folder", icon: "folder", onClick: () => api.showInFolder(path) },
+            { label: tr("Add at the playhead"), icon: "plus", onClick: () => lib.onAdd("video", path) },
+            ...(isImage(path) ? [] : [{ label: tr("Add only its sound"), icon: "volume", onClick: () => lib.onAdd("audio", path) }]),
+            { label: tr("Show in folder"), icon: "folder", onClick: () => api.showInFolder(path) },
             { sep: true },
             {
-              label: clip ? "Delete the clip…" : "Remove from Klipno…",
+              label: clip ? tr("Delete the clip…") : tr("Remove from Klipno…"),
               icon: "trash",
               danger: true,
               onClick: async () => {
-                if (await confirm({ title: `${clip ? "Delete" : "Remove"} "${title}"?`, body: `It goes to the Recycle Bin.${usedNote}`, confirmLabel: clip ? "Delete" : "Remove", danger: true })) remove();
+                if (await confirm({ title: clip ? tr("Delete \"{name}\"?", { name: title }) : tr("Remove \"{name}\"?", { name: title }), body: tr("It goes to the Recycle Bin.") + usedNote, confirmLabel: clip ? tr("Delete") : tr("Remove"), danger: true })) remove();
               },
             },
           ],
     });
   };
-  const deleteClip = (path: string) => api.deleteClips([path]).then(lib.onClipsChanged, (e) => toasts.push({ kind: "error", title: "Couldn't delete that", body: errText(e) }));
+  const deleteClip = (path: string) => api.deleteClips([path]).then(lib.onClipsChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't delete that"), body: errText(e) }));
   const [source, setSource] = useState<"all" | "today" | "favorites" | "imported">("all");
   const add = async () => {
-    const f = await open({ multiple: true, filters: [{ name: "Images & videos", extensions: MEDIA_EXTS }] });
+    const f = await open({ multiple: true, filters: [{ name: tr("Images & videos"), extensions: MEDIA_EXTS }] });
     const paths = Array.isArray(f) ? f : typeof f === "string" ? [f] : [];
     if (!paths.length) return;
     try {
@@ -1496,7 +1497,7 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
       onChanged();
       setSource("imported");
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't import that", body: errText(e) });
+      toasts.push({ kind: "error", title: tr("Couldn't import that"), body: errText(e) });
     }
   };
   const today = new Date().setHours(0, 0, 0, 0);
@@ -1507,16 +1508,16 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
       <div className="bin-filter">
         <div className="seg small-seg">
           {(["all", "today", "favorites", "imported"] as const).map((s) => (
-            <button key={s} className={source === s ? "on" : ""} onClick={() => setSource(s)}>{s === "all" ? "All" : s === "today" ? "Today" : s === "favorites" ? "★" : "Imported"}</button>
+            <button key={s} className={source === s ? "on" : ""} onClick={() => setSource(s)}>{s === "all" ? tr("All") : s === "today" ? tr("Today") : s === "favorites" ? "★" : tr("Imported")}</button>
           ))}
         </div>
-        <button className="icon-btn" onClick={add} title="Import images or videos (Klipno keeps a copy)"><Icon name="plus" size={15} /></button>
+        <button className="icon-btn" onClick={add} title={tr("Import images or videos (Klipno keeps a copy)")}><Icon name="plus" size={15} /></button>
       </div>
       <div className="media-grid">
-        {clips === null && <div className="muted small"><span className="spinner" /> Loading…</div>}
-        {clips && !shownClips.length && !shownMedia.length && <div className="muted small bin-empty">{q ? "Nothing matches." : source === "imported" ? "Nothing imported yet: + adds images and videos." : "No clips here."}</div>}
+        {clips === null && <div className="muted small"><span className="spinner" /> {tr("Loading…")}</div>}
+        {clips && !shownClips.length && !shownMedia.length && <div className="muted small bin-empty">{q ? tr("Nothing matches.") : source === "imported" ? tr("Nothing imported yet: + adds images and videos.") : tr("No clips here.")}</div>}
         {shownMedia.map((m) => {
-          const remove = () => api.removeMedia(m.path).then(onChanged, (e) => toasts.push({ kind: "error", title: "Couldn't remove that", body: errText(e) }));
+          const remove = () => api.removeMedia(m.path).then(onChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't remove that"), body: errText(e) }));
           return <MediaCard key={m.path} path={m.path} title={m.name} kind="media" missing={lib.missing.has(m.path)} onRemove={remove} onMenu={(e) => cardMenu(e, m.path, m.name, undefined, remove)} />;
         })}
         {shownClips.map((c) => (
@@ -1549,9 +1550,9 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { pat
   const info = meta?.info;
   const size = clip?.size ?? info?.size ?? 0;
   const res = info && info.height > 0 ? `${info.height}p${info.fps >= 50 ? Math.round(info.fps) : ""}` : null;
-  const when = clip ? new Date(clip.modified).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Imported";
+  const when = clip ? new Date(clip.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : tr("Imported");
   return (
-    <div className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} title={missing ? `${title}\nMissing: the file isn't there anymore` : `${title}\nDrag onto a track · move across the picture to preview · right-click for more`}>
+    <div className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} title={`${title}\n${missing ? tr("Missing: the file isn't there anymore") : tr("Drag onto a track · move across the picture to preview · right-click for more")}`}>
       <div
         className="media-thumb"
         onMouseMove={(e) => {
@@ -1564,13 +1565,13 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { pat
         {thumb ? <img src={fileUrl(thumb)} alt="" draggable={false} /> : <span className="thumb-skeleton" />}
         {scrub !== null && <video ref={video} src={fileUrl(path)} muted preload="auto" />}
         {scrub !== null && <i className="media-scrub" style={{ left: `${scrub * 100}%` }} />}
-        <span className="duration">{image ? (path.toLowerCase().endsWith(".gif") ? "GIF" : "Image") : info ? fmtTime(scrub !== null ? scrub * info.duration : info.duration) : ""}</span>
+        <span className="duration">{image ? (path.toLowerCase().endsWith(".gif") ? "GIF" : tr("Image")) : info ? fmtTime(scrub !== null ? scrub * info.duration : info.duration) : ""}</span>
         {res && <span className="res">{res}</span>}
-        {missing && <span className="missing-tag big">Missing</span>}
+        {missing && <span className="missing-tag big">{tr("Missing")}</span>}
         {onRemove && !missing && (
           <button
             className="bin-remove"
-            title="Remove from Klipno's media"
+            title={tr("Remove from Klipno's media")}
             onClick={(e) => {
               e.stopPropagation();
               // Close the preview first: a playing video keeps the file open and Windows won't delete it.
@@ -1602,17 +1603,17 @@ function SoundsTab({ sounds, folders, q, onChanged, toasts, lib }: { sounds: Lib
       await api.addSoundFolder(d);
       onChanged();
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't add that folder", body: errText(e) });
+      toasts.push({ kind: "error", title: tr("Couldn't add that folder"), body: errText(e) });
     }
   };
   const importFile = async () => {
-    const f = await open({ multiple: true, filters: [{ name: "Audio", extensions: AUDIO_EXTS }] });
+    const f = await open({ multiple: true, filters: [{ name: tr("Audio"), extensions: AUDIO_EXTS }] });
     const paths = Array.isArray(f) ? f : typeof f === "string" ? [f] : [];
     for (const p of paths) {
       try {
         await api.importMusic(p);
       } catch (e) {
-        toasts.push({ kind: "error", title: "Couldn't import that", body: errText(e) });
+        toasts.push({ kind: "error", title: tr("Couldn't import that"), body: errText(e) });
       }
     }
     if (paths.length) onChanged();
@@ -1630,10 +1631,10 @@ function SoundsTab({ sounds, folders, q, onChanged, toasts, lib }: { sounds: Lib
   };
   const remove = async (s: LibraryFile) => {
     const imported = s.folder === "Imported";
-    if (!imported && !(await confirm({ title: `Delete "${s.name}"?`, body: `It's your own file in ${s.folder}: it goes to the Recycle Bin.${lib.used.has(s.path) ? " It's used in this edit, which will show it as missing." : ""}`, confirmLabel: "Delete", danger: true }))) return;
+    if (!imported && !(await confirm({ title: tr("Delete \"{name}\"?", { name: s.name }), body: tr("It's your own file in {folder}: it goes to the Recycle Bin.", { folder: s.folder }) + (lib.used.has(s.path) ? tr(" It's used in this edit, which will show it as missing.") : ""), confirmLabel: tr("Delete"), danger: true }))) return;
     if (playing === s.path) stop();
     // Let the preview player let go of the file first.
-    window.setTimeout(() => (imported ? api.removeMusic(s.path) : api.deleteSoundFile(s.path)).then(onChanged, (e) => toasts.push({ kind: "error", title: "Couldn't delete that", body: errText(e) })), 80);
+    window.setTimeout(() => (imported ? api.removeMusic(s.path) : api.deleteSoundFile(s.path)).then(onChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't delete that"), body: errText(e) })), 80);
   };
   const rowMenu = (e: React.MouseEvent, s: LibraryFile) => {
     e.preventDefault();
@@ -1642,13 +1643,13 @@ function SoundsTab({ sounds, folders, q, onChanged, toasts, lib }: { sounds: Lib
       x: e.clientX,
       y: e.clientY,
       entries: gone
-        ? [{ sep: true, label: "This file is missing" }, { label: "Refresh the list", icon: "restore", onClick: onChanged }]
+        ? [{ sep: true, label: tr("This file is missing") }, { label: tr("Refresh the list"), icon: "restore", onClick: onChanged }]
         : [
-            { label: playing === s.path ? "Stop" : "Play", icon: playing === s.path ? "pause" : "play", onClick: () => preview(s) },
-            { label: "Add at the playhead", icon: "plus", onClick: () => lib.onAdd("audio", s.path) },
-            { label: "Show in folder", icon: "folder", onClick: () => api.showInFolder(s.path) },
+            { label: playing === s.path ? tr("Stop") : tr("Play"), icon: playing === s.path ? "pause" : "play", onClick: () => preview(s) },
+            { label: tr("Add at the playhead"), icon: "plus", onClick: () => lib.onAdd("audio", s.path) },
+            { label: tr("Show in folder"), icon: "folder", onClick: () => api.showInFolder(s.path) },
             { sep: true },
-            { label: s.folder === "Imported" ? "Remove from Klipno" : "Delete the file…", icon: "trash", danger: true, onClick: () => remove(s) },
+            { label: s.folder === "Imported" ? tr("Remove from Klipno") : tr("Delete the file…"), icon: "trash", danger: true, onClick: () => remove(s) },
           ],
     });
   };
@@ -1659,13 +1660,13 @@ function SoundsTab({ sounds, folders, q, onChanged, toasts, lib }: { sounds: Lib
     <>
       <audio ref={audio} onEnded={() => setPlaying(null)} />
       <div className="bin-filter">
-        <span className="muted small grow">{sounds ? `${sounds.length} sound${sounds.length === 1 ? "" : "s"}` : ""}</span>
-        <button className="btn small" onClick={importFile} title="Copy sound files into Klipno"><Icon name="plus" size={14} /> Import</button>
-        <button className="btn small" onClick={addFolder} title="Use a folder of music or sound effects (it's read, never changed)"><Icon name="folder" size={14} /> Add folder</button>
+        <span className="muted small grow">{sounds ? (sounds.length === 1 ? tr("1 sound") : tr("{n} sounds", { n: sounds.length })) : ""}</span>
+        <button className="btn small" onClick={importFile} title={tr("Copy sound files into Klipno")}><Icon name="plus" size={14} /> {tr("Import")}</button>
+        <button className="btn small" onClick={addFolder} title={tr("Use a folder of music or sound effects (it's read, never changed)")}><Icon name="folder" size={14} /> {tr("Add folder")}</button>
       </div>
       <div className="sound-lib">
-        {sounds === null && <div className="muted small"><span className="spinner" /> Scanning…</div>}
-        {sounds !== null && !shown.length && <div className="muted small bin-empty">{q ? "Nothing matches." : "No sounds yet. Import files or add a folder of music and sound effects."}</div>}
+        {sounds === null && <div className="muted small"><span className="spinner" /> {tr("Scanning…")}</div>}
+        {sounds !== null && !shown.length && <div className="muted small bin-empty">{q ? tr("Nothing matches.") : tr("No sounds yet. Import files or add a folder of music and sound effects.")}</div>}
         {groups.map((g) => {
           const items = shown.filter((s) => s.folder === g);
           const open_ = !closed.has(g);
@@ -1677,13 +1678,13 @@ function SoundsTab({ sounds, folders, q, onChanged, toasts, lib }: { sounds: Lib
                 onClick={() => setClosed((c) => (c.has(g) ? new Set([...c].filter((x) => x !== g)) : new Set([...c, g])))}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  if (dir) setMenu({ x: e.clientX, y: e.clientY, entries: [{ label: "Show in folder", icon: "folder", onClick: () => api.showInFolder(dir) }, { label: "Stop using this folder", icon: "x", onClick: () => api.removeSoundFolder(dir).then(onChanged) }] });
+                  if (dir) setMenu({ x: e.clientX, y: e.clientY, entries: [{ label: tr("Show in folder"), icon: "folder", onClick: () => api.showInFolder(dir) }, { label: tr("Stop using this folder"), icon: "x", onClick: () => api.removeSoundFolder(dir).then(onChanged) }] });
                 }}
-                title={dir ?? "Copies Klipno keeps"}
+                title={dir ?? tr("Copies Klipno keeps")}
               >
                 <Icon name="chevronDown" size={13} />
                 <Icon name={g === "Imported" ? "download" : "folder"} size={13} />
-                <span>{g}</span>
+                <span>{g === "Imported" ? tr("Imported") : g}</span>
                 <span className="muted small">{items.length}</span>
               </button>
               {open_ && items.map((s) => <SoundRow key={s.path} s={s} playing={playing === s.path} missing={lib.missing.has(s.path)} onPlay={() => preview(s)} onMenu={(e) => rowMenu(e, s)} />)}
@@ -1724,12 +1725,12 @@ function SoundRow({ s, playing, missing, onPlay, onMenu }: { s: LibraryFile; pla
       onDragStart={(e) => startDrag(e, "sound", s.path, s.name)}
       onContextMenu={onMenu}
       onDoubleClick={onPlay}
-      title={missing ? `${s.path}\nMissing: the file isn't there anymore` : `${s.path}\nDrag onto an audio track · double-click to listen · right-click for more`}
+      title={`${s.path}\n${missing ? tr("Missing: the file isn't there anymore") : tr("Drag onto an audio track · double-click to listen · right-click for more")}`}
     >
-      <button className="icon-btn" onClick={onPlay} disabled={missing} aria-label={playing ? "Stop" : "Play"}><Icon name={playing ? "pause" : "play"} size={13} /></button>
+      <button className="icon-btn" onClick={onPlay} disabled={missing} aria-label={playing ? tr("Stop") : tr("Play")}><Icon name={playing ? "pause" : "play"} size={13} /></button>
       <span className="sound-name">{s.name}</span>
       {missing ? (
-        <span className="missing-tag">Missing</span>
+        <span className="missing-tag">{tr("Missing")}</span>
       ) : (
         <>
           <svg className="sound-wave" viewBox="0 0 40 20" preserveAspectRatio="none" aria-hidden>
@@ -1779,17 +1780,17 @@ function FxPreview({ type, top, left, sample }: { type: string; top: number; lef
       <div className="fx-preview-pair">
         <figure>
           <FxSample src={sample} />
-          <figcaption>Before</figcaption>
+          <figcaption>{tr("Before")}</figcaption>
         </figure>
         <figure>
           <FxSample src={sample} style={demo.style} className={demo.anim}>
             {demo.vignette && <div className="preview-vignette" />}
-            {type === "text" && <span className="fx-demo-text">Your text</span>}
+            {type === "text" && <span className="fx-demo-text">{tr("Your text")}</span>}
           </FxSample>
-          <figcaption>After{def?.params.some((p) => p.anim) ? " · keyframed" : ""}</figcaption>
+          <figcaption>{def?.params.some((p) => p.anim) ? tr("After · keyframed") : tr("After")}</figcaption>
         </figure>
       </div>
-      <p>{type === "text" ? "Titles and captions on their own track. Move, fade and animate them with keyframes." : FX_TIPS[type]}</p>
+      <p>{type === "text" ? tr("Titles and captions on their own track. Move, fade and animate them with keyframes.") : tr(FX_TIPS[type] ?? "")}</p>
     </div>,
     document.body,
   );
@@ -1830,29 +1831,29 @@ function FxTab({ onAddText, clips }: { onAddText: () => void; clips: Clip[] | nu
   return (
     <div className="fx-panel">
       {hover && <FxPreview {...hover} sample={sample} />}
-      <div className="fx-text-card" draggable {...hoverProps("text")} onDragStart={(e) => (setHover(null), startDrag(e, "text", "text", "Text"))} onClick={onAddText} title="Click to add text at the playhead (T), or drag it onto a video track">
+      <div className="fx-text-card" draggable {...hoverProps("text")} onDragStart={(e) => (setHover(null), startDrag(e, "text", "text", tr("Text")))} onClick={onAddText} title={tr("Click to add text at the playhead (T), or drag it onto a video track")}>
         <FxSample src={sample}>
-          <span className="fx-demo-text">Your text</span>
+          <span className="fx-demo-text">{tr("Your text")}</span>
         </FxSample>
         <span>
-          <strong>Text</strong>
-          <span className="muted small">Titles, captions, callouts. Click to add, or drag onto a track.</span>
+          <strong>{tr("Text")}</strong>
+          <span className="muted small">{tr("Titles, captions, callouts. Click to add, or drag onto a track.")}</span>
         </span>
       </div>
       {EFFECT_GROUPS.map((g) => (
         <section key={g} className="fx-section">
-          <div className="sound-group">{FX_GROUP_LABEL[g] ?? g}</div>
+          <div className="sound-group">{tr(FX_GROUP_LABEL[g] ?? g)}</div>
           <div className="fx-grid">
             {EFFECTS.filter((d) => d.group === g).map((d) => {
               const demo = FX_DEMO[d.type] ?? {};
               return (
-                <div key={d.type} className="fx-cell" draggable {...hoverProps(d.type)} onDragStart={(e) => (setHover(null), startDrag(e, "fx", d.type, d.label))}>
+                <div key={d.type} className="fx-cell" draggable {...hoverProps(d.type)} onDragStart={(e) => (setHover(null), startDrag(e, "fx", d.type, tr(d.label)))}>
                   <FxSample src={sample} style={demo.style} className={demo.anim}>
                     {demo.vignette && <div className="preview-vignette" />}
                   </FxSample>
                   <span className="fx-name">
-                    <Icon name={d.icon} size={12} /> {d.label}
-                    {d.params.some((p) => p.anim) && <i className="fx-kf" title="Can be keyframed">◆</i>}
+                    <Icon name={d.icon} size={12} /> {tr(d.label)}
+                    {d.params.some((p) => p.anim) && <i className="fx-kf" title={tr("Can be keyframed")}>◆</i>}
                   </span>
                 </div>
               );
@@ -1860,7 +1861,7 @@ function FxTab({ onAddText, clips }: { onAddText: () => void; clips: Clip[] | nu
           </div>
         </section>
       ))}
-      <p className="muted small fx-foot">Drag an effect onto a clip on the timeline · ◆ can be animated with keyframes</p>
+      <p className="muted small fx-foot">{tr("Drag an effect onto a clip on the timeline · ◆ can be animated with keyframes")}</p>
     </div>
   );
 }
@@ -1880,7 +1881,8 @@ function estimateRender(p: Project, w: number, h: number, fps: number, dur: numb
   const saved = load<number>(RATE_KEY, 0, (s) => +s);
   const rate = saved > 0 ? saved : 70;
   const secs = work / rate;
-  const text = secs < 15 ? "a few seconds" : secs < 90 ? `about ${Math.round(secs / 5) * 5} seconds` : `about ${Math.round(secs / 60)} minute${Math.round(secs / 60) === 1 ? "" : "s"}`;
+  const mins = Math.round(secs / 60);
+  const text = secs < 15 ? tr("a few seconds") : secs < 90 ? tr("about {n} seconds", { n: Math.round(secs / 5) * 5 }) : mins === 1 ? tr("about 1 minute") : tr("about {n} minutes", { n: mins });
   return { work, text, learned: saved > 0 };
 }
 /** Remembers how fast that export went (a running average), for the next estimate. */
@@ -1955,93 +1957,100 @@ function ExportDialog({ project, name, total, missing, onExport, onClose }: { pr
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal export-dialog" role="dialog" aria-labelledby="ex-title" onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLElement).tagName !== "SELECT" && go()}>
         <div className="trimmer-head">
-          <h2 id="ex-title">Export video</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
+          <h2 id="ex-title">{tr("Export video")}</h2>
+          <button className="icon-btn" onClick={onClose} aria-label={tr("Close")}><Icon name="x" size={18} /></button>
         </div>
         <div className="ex-cols">
           <div className="ex-form">
             <label className="ex-field">
-              <span>File name</span>
+              <span>{tr("File name")}</span>
               <input value={fileName} onChange={(e) => setFileName(e.target.value)} maxLength={80} autoFocus />
-              <small className="muted">Saved to {folder || "your clips folder"}{"\\"}{fileName.trim() || name}.mp4</small>
+              <small className="muted">{tr("Saved to {path}", { path: `${folder || tr("your clips folder")}\\${fileName.trim() || name}.mp4` })}</small>
             </label>
             <div className="ex-field">
-              <span>What</span>
+              <span>{tr("What")}</span>
               <div className="seg">
-                <button className={!useRange ? "on" : ""} onClick={() => setUseRange(false)}>Whole edit · {fmtTime(total, true)}</button>
-                <button className={useRange ? "on" : ""} disabled={!range} onClick={() => setUseRange(true)} title={range ? "" : "Set In and Out on the timeline (I and O) to export just part"}>
-                  In to Out{range ? ` · ${fmtTime(range[1] - range[0], true)}` : ""}
+                <button className={!useRange ? "on" : ""} onClick={() => setUseRange(false)}>{tr("Whole edit")} · {fmtTime(total, true)}</button>
+                <button className={useRange ? "on" : ""} disabled={!range} onClick={() => setUseRange(true)} title={range ? "" : tr("Set In and Out on the timeline (I and O) to export just part")}>
+                  {tr("In to Out")}{range ? ` · ${fmtTime(range[1] - range[0], true)}` : ""}
                 </button>
               </div>
             </div>
             <div className="ex-row">
               <label className="ex-field">
-                <span>Resolution</span>
+                <span>{tr("Resolution")}</span>
                 <select value={res} onChange={(e) => setRes(+e.target.value)}>
                   {RESOLUTIONS.map((x, k) => (
-                    <option key={x.label} value={k}>{k === 0 && auto ? `Match my clips (${auto.w}×${auto.h})` : x.label}</option>
+                    <option key={x.label} value={k}>{k === 0 && auto ? tr("Match my clips ({size})", { size: `${auto.w}×${auto.h}` }) : tr(x.label)}</option>
                   ))}
                 </select>
               </label>
               <label className="ex-field">
-                <span>Frame rate</span>
+                <span>{tr("Frame rate")}</span>
                 <select value={fps} onChange={(e) => setFps(+e.target.value)}>
                   {FRAME_RATES.map((x) => (
-                    <option key={x} value={x}>{x ? `${x} fps` : `Match my clips${auto ? ` (${auto.fps})` : ""}`}</option>
+                    <option key={x} value={x}>{x ? tr("{n} fps", { n: x }) : auto ? tr("Match my clips ({size})", { size: auto.fps }) : tr("Match my clips")}</option>
                   ))}
                 </select>
               </label>
             </div>
             <div className="ex-field">
-              <span>Quality</span>
+              <span>{tr("Quality")}</span>
               <div className="seg">
                 {QUALITIES.map((q) => (
-                  <button key={q.id} className={quality === q.id ? "on" : ""} onClick={() => setQuality(q.id)} title={q.note}>{q.label}</button>
+                  <button key={q.id} className={quality === q.id ? "on" : ""} onClick={() => setQuality(q.id)} title={tr(q.note)}>{tr(q.label)}</button>
                 ))}
               </div>
             </div>
             <div className="ex-field">
-              <span>Format</span>
+              <span>{tr("Format")}</span>
               <div className="seg">
                 {CODECS.map((c) => (
-                  <button key={c.id} className={codec === c.id ? "on" : ""} onClick={() => setCodec(c.id)}>{c.label}</button>
+                  <button key={c.id} className={codec === c.id ? "on" : ""} onClick={() => setCodec(c.id)}>{tr(c.label)}</button>
                 ))}
               </div>
-              <small className="muted">{CODECS.find((c) => c.id === codec)?.note}</small>
+              <small className="muted">{tr(CODECS.find((c) => c.id === codec)?.note ?? "")}</small>
             </div>
             <label className="ex-field">
-              <span>Audio</span>
+              <span>{tr("Audio")}</span>
               <select value={audioKbps} onChange={(e) => setAudioKbps(+e.target.value)}>
-                <option value={128}>128 kbit/s (smaller)</option>
-                <option value={192}>192 kbit/s (recommended)</option>
-                <option value={320}>320 kbit/s (best)</option>
+                <option value={128}>{tr("128 kbit/s (smaller)")}</option>
+                <option value={192}>{tr("192 kbit/s (recommended)")}</option>
+                <option value={320}>{tr("320 kbit/s (best)")}</option>
               </select>
             </label>
           </div>
           <aside className="ex-summary">
             <div className="ex-big">{w} × {h}</div>
-            <div className="ex-sub">{f} fps · {CODECS.find((c) => c.id === codec)?.label ?? "H.264"} · {QUALITIES.find((q) => q.id === quality)?.label} quality</div>
+            <div className="ex-sub">{tr("{n} fps", { n: f })} · {tr(CODECS.find((c) => c.id === codec)?.label ?? "H.264")} · {tr("{quality} quality", { quality: tr(QUALITIES.find((q) => q.id === quality)?.label ?? "") })}</div>
             <dl>
-              <dt>Length</dt>
-              <dd>{fmtTime(dur, true)}{useRange && range ? ` (${fmtTime(range[0], true)} to ${fmtTime(range[1], true)})` : ""}</dd>
-              <dt>Takes</dt>
-              <dd>{est.text}{est.learned ? "" : " (first guess: it learns from your exports)"}</dd>
-              <dt>Size</dt>
-              <dd>about {fmtSize(bytes)}</dd>
-              <dt>Contains</dt>
-              <dd>{clipsN} clip{clipsN === 1 ? "" : "s"}{textN ? `, ${textN} text` : ""}{project.audio.length ? `, ${project.audio.length} sound${project.audio.length === 1 ? "" : "s"}` : ""}{fxN ? `, ${fxN} effect${fxN === 1 ? "" : "s"}` : ""}</dd>
-              <dt>Tracks</dt>
-              <dd>{project.videoTracks.length} video, {project.audioTracks.length} audio</dd>
-              <dt>Ending</dt>
-              <dd>{project.fadeOut ? "Fades to black" : "Cuts at the end"}{project.title ? " · starts with a title card" : ""}</dd>
+              <dt>{tr("Length")}</dt>
+              <dd>{fmtTime(dur, true)}{useRange && range ? ` (${tr("{from} to {to}", { from: fmtTime(range[0], true), to: fmtTime(range[1], true) })})` : ""}</dd>
+              <dt>{tr("Takes")}</dt>
+              <dd>{est.text}{est.learned ? "" : tr(" (first guess: it learns from your exports)")}</dd>
+              <dt>{tr("Size")}</dt>
+              <dd>{tr("about {size}", { size: fmtSize(bytes) })}</dd>
+              <dt>{tr("Contains")}</dt>
+              <dd>
+                {[
+                  clipsN === 1 ? tr("1 clip") : tr("{n} clips", { n: clipsN }),
+                  textN ? tr("{n} text", { n: textN }) : "",
+                  project.audio.length ? (project.audio.length === 1 ? tr("1 sound") : tr("{n} sounds", { n: project.audio.length })) : "",
+                  fxN ? (fxN === 1 ? tr("1 effect") : tr("{n} effects", { n: fxN })) : "",
+                ].filter(Boolean).join(", ")}
+              </dd>
+              <dt>{tr("Tracks")}</dt>
+              <dd>{tr("{video} video, {audio} audio", { video: project.videoTracks.length, audio: project.audioTracks.length })}</dd>
+              <dt>{tr("Ending")}</dt>
+              <dd>{project.fadeOut ? tr("Fades to black") : tr("Cuts at the end")}{project.title ? tr(" · starts with a title card") : ""}</dd>
             </dl>
-            <p className="muted small">Your GPU encodes it when it can, so exporting is usually faster than the video's length.</p>
+            <p className="muted small">{tr("Your GPU encodes it when it can, so exporting is usually faster than the video's length.")}</p>
           </aside>
         </div>
         <div className="modal-actions">
-          <button className="btn ghost" onClick={onClose}>Cancel</button>
-          {lost.length > 0 && <span className="ex-warn"><Icon name="alert" size={14} /> {lost.length} file{lost.length === 1 ? " is" : "s are"} missing: right-click {lost.length === 1 ? "it" : "them"} on the timeline to find {lost.length === 1 ? "it" : "them"}.</span>}
-          <button className="btn primary" onClick={go} disabled={!project.video.length || lost.length > 0}><Icon name="export" /> Export</button>
+          <button className="btn ghost" onClick={onClose}>{tr("Cancel")}</button>
+          {lost.length > 0 && <span className="ex-warn"><Icon name="alert" size={14} /> {lost.length === 1 ? tr("1 file is missing: right-click it on the timeline to find it.") : tr("{n} files are missing: right-click them on the timeline to find them.", { n: lost.length })}</span>}
+          <button className="btn primary" onClick={go} disabled={!project.video.length || lost.length > 0}><Icon name="export" /> {tr("Export")}</button>
         </div>
       </div>
     </div>
@@ -2093,7 +2102,7 @@ function ClipPanel({ x, y, list, i, project, t, nameOf, onList, onSeek, onDetach
     else set({ volume: m.volume === 0 ? 0 : 1, effects: [...rest, { type: "volume", params: { level: p } }] }, merge && "volume");
   };
   return createPortal(
-    <div ref={panelRef} className={`clip-panel ${pos ? "" : "centered"}`} style={pos ? { left: pos.x, top: pos.y } : undefined} role="dialog" aria-label="Clip properties" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+    <div ref={panelRef} className={`clip-panel ${pos ? "" : "centered"}`} style={pos ? { left: pos.x, top: pos.y } : undefined} role="dialog" aria-label={tr("Clip properties")} onKeyDown={(e) => e.key === "Escape" && onClose()}>
       <div
         className="cp-head"
         onPointerDown={(e) => {
@@ -2108,55 +2117,55 @@ function ClipPanel({ x, y, list, i, project, t, nameOf, onList, onSeek, onDetach
         <Icon name={m.text ? "edit" : list === "audio" ? "volume" : "clip"} size={14} />
         <strong>{itemName(m, nameOf)}</strong>
         <span className="muted small">{list === "video" ? "V" : "A"}{m.track + 1} · {fmtTime(len(m), true)}</span>
-        <button className="icon-btn" onClick={onClose} title="Close (Esc)"><Icon name="x" size={14} /></button>
+        <button className="icon-btn" onClick={onClose} title={tr("Close (Esc)")}><Icon name="x" size={14} /></button>
       </div>
       <div className="cp-body">
         {m.text && (
           <section className="cp-section">
-            <h4>Text</h4>
+            <h4>{tr("Text")}</h4>
             <textarea rows={2} value={m.text.content} onChange={(e) => set({ text: { ...m.text!, content: e.target.value } }, "text")} />
             <FontPicker value={m.text.font} onChange={(font) => set({ text: { ...m.text!, font } })} />
             <div className="cp-param">
               <span className="kf-spacer" />
-              <span className="cp-label">Size</span>
+              <span className="cp-label">{tr("Size")}</span>
               <input type="range" min={16} max={300} step={1} value={m.text.size} onChange={(e) => set({ text: { ...m.text!, size: +e.target.value } }, "size")} />
               <span className="value">{m.text.size}</span>
             </div>
             <div className="row">
-              <label className="cp-color"><input type="color" value={m.text.color} onChange={(e) => set({ text: { ...m.text!, color: e.target.value } }, "color")} /> Color</label>
-              <label className="cp-check"><input type="checkbox" checked={m.text.box} onChange={(e) => set({ text: { ...m.text!, box: e.target.checked } })} /> Box</label>
-              <label className="cp-check"><input type="checkbox" checked={!!m.text.outline} onChange={(e) => set({ text: { ...m.text!, outline: e.target.checked } })} /> Outline</label>
-              <label className="cp-check"><input type="checkbox" checked={!!m.text.shadow} onChange={(e) => set({ text: { ...m.text!, shadow: e.target.checked } })} /> Shadow</label>
+              <label className="cp-color"><input type="color" value={m.text.color} onChange={(e) => set({ text: { ...m.text!, color: e.target.value } }, "color")} /> {tr("Color")}</label>
+              <label className="cp-check"><input type="checkbox" checked={m.text.box} onChange={(e) => set({ text: { ...m.text!, box: e.target.checked } })} /> {tr("Box")}</label>
+              <label className="cp-check"><input type="checkbox" checked={!!m.text.outline} onChange={(e) => set({ text: { ...m.text!, outline: e.target.checked } })} /> {tr("Outline")}</label>
+              <label className="cp-check"><input type="checkbox" checked={!!m.text.shadow} onChange={(e) => set({ text: { ...m.text!, shadow: e.target.checked } })} /> {tr("Shadow")}</label>
             </div>
           </section>
         )}
         {!isStill(m) && (
           <section className="cp-section">
             <h4>
-              <Icon name="volume" size={13} /> Sound
+              <Icon name="volume" size={13} /> {tr("Sound")}
               <span className="cp-head-tools">
                 <PresetPicker type="volume" onPick={(make) => setVolume({ k: (make(m.start, m.end).level as { k: Key[] }).k.map((x) => [x[0], x[1] * (volFx ? 1 : m.volume), ...x.slice(2)] as Key) })} />
-                <button className={`icon-btn ${m.volume === 0 ? "on" : ""}`} onClick={() => set({ volume: m.volume === 0 ? 1 : 0 })} title={m.volume === 0 ? "Unmute" : "Mute"}><Icon name={m.volume === 0 ? "mute" : "volume"} size={13} /></button>
+                <button className={`icon-btn ${m.volume === 0 ? "on" : ""}`} onClick={() => set({ volume: m.volume === 0 ? 1 : 0 })} title={m.volume === 0 ? tr("Unmute") : tr("Mute")}><Icon name={m.volume === 0 ? "mute" : "volume"} size={13} /></button>
               </span>
             </h4>
             <ParamRow def={VOLUME_EFFECT.params[0]} param={volParam} src={src} inClip={inClip} start={m.start} end={m.end} onSeekSource={(s) => onSeek(atSrc(m, s))} onParam={setVolume} />
-            {list === "video" && m.volume > 0 && !volFx && <button className="btn ghost small" onClick={() => onDetach(i)}>Detach audio to its own track</button>}
+            {list === "video" && m.volume > 0 && !volFx && <button className="btn ghost small" onClick={() => onDetach(i)}>{tr("Detach audio to its own track")}</button>}
           </section>
         )}
         {b && (
           <section className="cp-section">
-            <h4>Transition in <span className="muted small">· {b.len.toFixed(2)}s overlap</span></h4>
+            <h4>{tr("Transition in")} <span className="muted small">· {tr("{n}s overlap", { n: b.len.toFixed(2) })}</span></h4>
             <select value={m.transition} onChange={(e) => set({ transition: e.target.value })}>
-              {TRANSITIONS.map((tr) => (
-                <option key={tr.id} value={tr.id}>{tr.label}</option>
+              {TRANSITIONS.map((x) => (
+                <option key={x.id} value={x.id}>{tr(x.label)}</option>
               ))}
             </select>
           </section>
         )}
         {!inClip ? (
-          <p className="cp-tip"><Icon name="info" size={13} /> The playhead isn't on this clip: move it there to add or change keyframes.</p>
+          <p className="cp-tip"><Icon name="info" size={13} /> {tr("The playhead isn't on this clip: move it there to add or change keyframes.")}</p>
         ) : (
-          <p className="cp-tip"><Icon name="info" size={13} /> ◆ adds a keyframe at the playhead. With keyframes, a setting changes over time: move the playhead, change the value, and a new keyframe is made. Presets do it for you.</p>
+          <p className="cp-tip"><Icon name="info" size={13} /> {tr("◆ adds a keyframe at the playhead. With keyframes, a setting changes over time: move the playhead, change the value, and a new keyframe is made. Presets do it for you.")}</p>
         )}
         {list === "video" &&
           effects.map((e, ei) =>
@@ -2176,9 +2185,9 @@ function ClipPanel({ x, y, list, i, project, t, nameOf, onList, onSeek, onDetach
           )}
         {list === "video" && missing.length > 0 && (
           <select className="cp-add" value="" onChange={(e) => e.target.value && set({ effects: [...effects, newEffect(e.target.value)] })}>
-            <option value="">+ Add an effect…</option>
+            <option value="">{tr("+ Add an effect…")}</option>
             {missing.map((d) => (
-              <option key={d.type} value={d.type}>{d.label}</option>
+              <option key={d.type} value={d.type}>{tr(d.label)}</option>
             ))}
           </select>
         )}
@@ -2222,21 +2231,21 @@ function ParamRow({ def, param, src, inClip, start, end, onParam, onSeekSource }
     <div className={`cp-prow ${animated ? "animated" : ""}`}>
       <div className="cp-param">
         {def.anim ? (
-          <button className={`kf-add ${here ? "on" : animated ? "anim" : ""}`} disabled={!inClip} onClick={diamond} title={!inClip ? "Move the playhead onto this clip to add keyframes" : here ? "Remove the keyframe at the playhead" : animated ? "Add a keyframe at the playhead" : "Animate: add the first keyframe at the playhead"}>
+          <button className={`kf-add ${here ? "on" : animated ? "anim" : ""}`} disabled={!inClip} onClick={diamond} title={tr(!inClip ? "Move the playhead onto this clip to add keyframes" : here ? "Remove the keyframe at the playhead" : animated ? "Add a keyframe at the playhead" : "Animate: add the first keyframe at the playhead")}>
             ◆
           </button>
         ) : (
           <span className="kf-spacer" />
         )}
-        <span className="cp-label" title={def.label}>{def.label}</span>
-        <input type="range" min={def.min} max={def.max} step={def.step} value={Math.max(def.min, Math.min(def.max, v))} disabled={animated && !inClip} onChange={(e) => onParam(setValue(param, src, +e.target.value), def.id)} onDoubleClick={() => onParam(setValue(param, src, def.def))} title="Double-click to reset" />
+        <span className="cp-label" title={tr(def.label)}>{tr(def.label)}</span>
+        <input type="range" min={def.min} max={def.max} step={def.step} value={Math.max(def.min, Math.min(def.max, v))} disabled={animated && !inClip} onChange={(e) => onParam(setValue(param, src, +e.target.value), def.id)} onDoubleClick={() => onParam(setValue(param, src, def.def))} title={tr("Double-click to reset")} />
         <span className="value">{fmtParam(v, def.pct)}</span>
         {animated ? (
           <span className="kf-nav">
-            <button disabled={!prev} onClick={() => prev && onSeekSource(prev[0])} title="Previous keyframe">‹</button>
-            <button disabled={!next} onClick={() => next && onSeekSource(next[0])} title="Next keyframe">›</button>
-            <button className={here?.[2] ? "on" : ""} disabled={!here} onClick={() => here && setKeys(keys.map((x) => (x === here ? (x[2] ? ([x[0], x[1]] as Key) : ([x[0], x[1], 1] as Key)) : x)))} title={here?.[2] ? "Smooth from this keyframe: click for linear" : "Linear from this keyframe: click to make it smooth (ease in and out)"}>∿</button>
-            <button onClick={() => onParam(valueAt(param, src))} title="Stop animating (keeps the value at the playhead)">✕</button>
+            <button disabled={!prev} onClick={() => prev && onSeekSource(prev[0])} title={tr("Previous keyframe")}>‹</button>
+            <button disabled={!next} onClick={() => next && onSeekSource(next[0])} title={tr("Next keyframe")}>›</button>
+            <button className={here?.[2] ? "on" : ""} disabled={!here} onClick={() => here && setKeys(keys.map((x) => (x === here ? (x[2] ? ([x[0], x[1]] as Key) : ([x[0], x[1], 1] as Key)) : x)))} title={here?.[2] ? tr("Smooth from this keyframe: click for linear") : tr("Linear from this keyframe: click to make it smooth (ease in and out)")}>∿</button>
+            <button onClick={() => onParam(valueAt(param, src))} title={tr("Stop animating (keeps the value at the playhead)")}>✕</button>
           </span>
         ) : (
           <span />
@@ -2258,7 +2267,7 @@ function KeyStrip({ keys, start, end, src, onSeek, onChange }: { keys: Key[]; st
   };
   const shown = drag ? keys.map((k, i) => (i === drag.idx ? ([drag.t, ...k.slice(1)] as Key) : k)) : keys;
   return (
-    <div className="kf-strip" ref={ref} onPointerDown={(e) => !(e.target as HTMLElement).dataset.k && onSeek(tAt(e.clientX))} title="Click to move the playhead here">
+    <div className="kf-strip" ref={ref} onPointerDown={(e) => !(e.target as HTMLElement).dataset.k && onSeek(tAt(e.clientX))} title={tr("Click to move the playhead here")}>
       <i className="kf-strip-line" />
       {src !== null && <i className="kf-strip-head" style={{ left: pos(src) }} />}
       {shown.map((k, idx) => (
@@ -2267,7 +2276,7 @@ function KeyStrip({ keys, start, end, src, onSeek, onChange }: { keys: Key[]; st
           data-k
           className={`kf-dot ${k[2] ? "eased" : ""} ${src !== null && nearKey(k[0], src) ? "on" : ""}`}
           style={{ left: pos(k[0]) }}
-          title={`${fmtTime(k[0] - start, true)} into the clip · drag to move · double-click to delete`}
+          title={tr("{time} into the clip · drag to move · double-click to delete", { time: fmtTime(k[0] - start, true) })}
           onPointerDown={(e) => {
             e.stopPropagation();
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -2291,10 +2300,10 @@ function PresetPicker({ type, onPick }: { type: string; onPick: (make: (s: numbe
   const list = PRESETS[type];
   if (!list?.length) return null;
   return (
-    <select className="cp-preset" value="" onChange={(e) => e.target.value && onPick(list[+e.target.value].make)} title="One-click animations">
-      <option value="">Presets…</option>
+    <select className="cp-preset" value="" onChange={(e) => e.target.value && onPick(list[+e.target.value].make)} title={tr("One-click animations")}>
+      <option value="">{tr("Presets…")}</option>
       {list.map((pr, k) => (
-        <option key={pr.label} value={k}>{pr.label}</option>
+        <option key={pr.label} value={k}>{tr(pr.label)}</option>
       ))}
     </select>
   );
@@ -2315,13 +2324,13 @@ function EffectBlock({ effect, src, inClip, start, end, onChange, onRemove, onSe
   return (
     <section className="cp-section">
       <h4>
-        <Icon name={def.icon} size={13} /> {def.label}
+        <Icon name={def.icon} size={13} /> {tr(def.label)}
         <span className="cp-head-tools">
           <PresetPicker type={effect.type} onPick={(make) => onChange({ ...effect, params: { ...effect.params, ...make(start, end) } })} />
-          {onRemove && <button className="icon-btn cp-remove" onClick={onRemove} title="Remove this effect"><Icon name="trash" size={13} /></button>}
+          {onRemove && <button className="icon-btn cp-remove" onClick={onRemove} title={tr("Remove this effect")}><Icon name="trash" size={13} /></button>}
         </span>
       </h4>
-      {!def.params.length && <span className="muted small">No settings: it's on.</span>}
+      {!def.params.length && <span className="muted small">{tr("No settings: it's on.")}</span>}
       {def.params.map((d) => (
         <ParamRow key={d.id} def={d} param={effect.params[d.id] ?? d.def} src={src} inClip={inClip} start={start} end={end} onSeekSource={onSeekSource} onParam={(p, merge) => onChange({ ...effect, params: { ...effect.params, [d.id]: p } }, merge && `${effect.type}:${merge}`)} />
       ))}
@@ -2338,21 +2347,21 @@ function ProjectsDialog({ current, onOpen, onClose }: { current: string | null; 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal picker projects" role="dialog" aria-labelledby="pj-title">
-        <h2 id="pj-title">Open an edit</h2>
+        <h2 id="pj-title">{tr("Open an edit")}</h2>
         <div className="pj-list">
-          {list === null && <span className="muted small"><span className="spinner" /> Loading…</span>}
-          {list?.length === 0 && <span className="muted small">No saved edits yet. Name your edit at the top and press Ctrl+S.</span>}
+          {list === null && <span className="muted small"><span className="spinner" /> {tr("Loading…")}</span>}
+          {list?.length === 0 && <span className="muted small">{tr("No saved edits yet. Name your edit at the top and press Ctrl+S.")}</span>}
           {list?.map((x) => (
             <div key={x.name} className={`pj-row ${x.name === current ? "on" : ""}`} onDoubleClick={() => onOpen(x.name)}>
               <Icon name="clip" size={16} />
               <span className="pj-name">{x.name}</span>
-              <span className="muted small">{new Date(x.modified).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
-              <button className="btn small" onClick={() => onOpen(x.name)} disabled={x.name === current}>{x.name === current ? "Open now" : "Open"}</button>
+              <span className="muted small">{new Date(x.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+              <button className="btn small" onClick={() => onOpen(x.name)} disabled={x.name === current}>{x.name === current ? tr("Open now") : tr("Open")}</button>
               <button
                 className="icon-btn"
-                title="Delete (to the Recycle Bin)"
+                title={tr("Delete (to the Recycle Bin)")}
                 onClick={async () => {
-                  if (await confirm({ title: `Delete "${x.name}"?`, body: "It goes to the Recycle Bin. Your clips aren't touched.", confirmLabel: "Delete", danger: true })) api.deleteProject(x.name).then(refresh);
+                  if (await confirm({ title: tr("Delete \"{name}\"?", { name: x.name }), body: tr("It goes to the Recycle Bin. Your clips aren't touched."), confirmLabel: tr("Delete"), danger: true })) api.deleteProject(x.name).then(refresh);
                 }}
               >
                 <Icon name="trash" size={14} />
@@ -2361,7 +2370,7 @@ function ProjectsDialog({ current, onOpen, onClose }: { current: string | null; 
           ))}
         </div>
         <div className="modal-actions">
-          <button className="btn ghost" onClick={onClose}>Close</button>
+          <button className="btn ghost" onClick={onClose}>{tr("Close")}</button>
         </div>
       </div>
     </div>
@@ -2374,44 +2383,44 @@ function ProjectSettings({ project, onTitle, commit, onClose }: { project: Proje
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal picker project-settings" role="dialog" aria-labelledby="ps-title">
-        <h2 id="ps-title">Project settings</h2>
+        <h2 id="ps-title">{tr("Project settings")}</h2>
         <label className="ps-row">
-          <span>Resolution</span>
+          <span>{tr("Resolution")}</span>
           <select value={res < 0 ? 0 : res} onChange={(e) => commit((p) => ({ ...p, width: RESOLUTIONS[+e.target.value].w, height: RESOLUTIONS[+e.target.value].h }))}>
             {RESOLUTIONS.map((r, k) => (
-              <option key={r.label} value={k}>{r.label}</option>
+              <option key={r.label} value={k}>{tr(r.label)}</option>
             ))}
           </select>
         </label>
         <label className="ps-row">
-          <span>Frame rate</span>
+          <span>{tr("Frame rate")}</span>
           <select value={project.fps ?? 0} onChange={(e) => commit((p) => ({ ...p, fps: +e.target.value }))}>
             {FRAME_RATES.map((f) => (
-              <option key={f} value={f}>{f ? `${f} fps` : "Match my clips (30 or 60)"}</option>
+              <option key={f} value={f}>{f ? tr("{n} fps", { n: f }) : tr("Match my clips (30 or 60)")}</option>
             ))}
           </select>
         </label>
         <div className="ps-row">
-          <span>Title card at the start</span>
-          <button role="switch" aria-checked={!!title} className={`toggle ${title ? "on" : ""}`} onClick={() => onTitle(title ? null : { text: "Highlights", subtitle: new Date().toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" }), duration: 2.5 })}><span /></button>
+          <span>{tr("Title card at the start")}</span>
+          <button role="switch" aria-checked={!!title} className={`toggle ${title ? "on" : ""}`} onClick={() => onTitle(title ? null : { text: tr("Highlights"), subtitle: new Date().toLocaleDateString(lang(), { month: "long", day: "numeric", year: "numeric" }), duration: 2.5 })}><span /></button>
         </div>
         {title && (
           <div className="ps-title">
-            <input value={title.text} maxLength={60} placeholder="Title" onChange={(e) => commit((p) => ({ ...p, title: { ...title, text: e.target.value } }), "title-text")} />
-            <input value={title.subtitle} maxLength={80} placeholder="Subtitle (optional)" onChange={(e) => commit((p) => ({ ...p, title: { ...title, subtitle: e.target.value } }), "title-sub")} />
+            <input value={title.text} maxLength={60} placeholder={tr("Title")} onChange={(e) => commit((p) => ({ ...p, title: { ...title, text: e.target.value } }), "title-text")} />
+            <input value={title.subtitle} maxLength={80} placeholder={tr("Subtitle (optional)")} onChange={(e) => commit((p) => ({ ...p, title: { ...title, subtitle: e.target.value } }), "title-sub")} />
             <label className="ps-row">
-              <span>Shows for {title.duration.toFixed(1)}s</span>
+              <span>{tr("Shows for {n}s", { n: title.duration.toFixed(1) })}</span>
               <input type="range" min={1} max={10} step={0.25} value={title.duration} onChange={(e) => onTitle({ ...title, duration: +e.target.value }, "title-len")} />
             </label>
-            <span className="muted small">Everything after the title moves with it.</span>
+            <span className="muted small">{tr("Everything after the title moves with it.")}</span>
           </div>
         )}
         <div className="ps-row">
-          <span>Fade to black at the end</span>
+          <span>{tr("Fade to black at the end")}</span>
           <button role="switch" aria-checked={project.fadeOut} className={`toggle ${project.fadeOut ? "on" : ""}`} onClick={() => commit((p) => ({ ...p, fadeOut: !p.fadeOut }))}><span /></button>
         </div>
         <div className="modal-actions">
-          <button className="btn primary" onClick={onClose}>Done</button>
+          <button className="btn primary" onClick={onClose}>{tr("Done")}</button>
         </div>
       </div>
     </div>
@@ -2438,7 +2447,7 @@ function ContextMenu({ x, y, entries, onClose }: { x: number; y: number; entries
   const ref = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState({ x, y });
   const [stack, setStack] = useState<MenuEntry[][]>([]);
-  const shown = stack.length ? [{ label: "Back", icon: "back", onClick: () => setStack((s) => s.slice(0, -1)), keepOpen: true }, { sep: true }, ...stack[stack.length - 1]] : entries;
+  const shown = stack.length ? [{ label: tr("Back"), icon: "back", onClick: () => setStack((s) => s.slice(0, -1)), keepOpen: true }, { sep: true }, ...stack[stack.length - 1]] : entries;
   useEffect(() => {
     const r = ref.current?.getBoundingClientRect();
     if (r) setAt({ x: Math.min(x, window.innerWidth - r.width - 8), y: Math.min(y, window.innerHeight - r.height - 8) });
@@ -2465,7 +2474,7 @@ function ContextMenu({ x, y, entries, onClose }: { x: number; y: number; entries
     <div ref={ref} className="menu compact ctx-menu" style={{ left: at.x, top: at.y }} onContextMenu={(e) => e.preventDefault()}>
       {shown.map((e: MenuEntry & { keepOpen?: boolean }, i) =>
         e.sep ? (
-          e.label ? <div key={i} className="menu-label">{e.label}</div> : <div key={i} className="menu-sep" />
+          e.label ? <div key={i} className="menu-label">{tr(e.label)}</div> : <div key={i} className="menu-sep" />
         ) : (
           <button
             key={i}
@@ -2478,7 +2487,7 @@ function ContextMenu({ x, y, entries, onClose }: { x: number; y: number; entries
             }}
           >
             {e.icon ? <Icon name={e.icon} /> : <span className="menu-check">{e.checked ? <Icon name="check" size={14} /> : null}</span>}
-            <span>{e.label}</span>
+            <span>{tr(e.label ?? "")}</span>
             {e.sub ? <span className="menu-more">›</span> : e.hint && <kbd>{e.hint}</kbd>}
           </button>
         ),
@@ -3066,8 +3075,8 @@ function Timeline(p: TimelineProps) {
           { label: "Everything before the playhead", icon: "trackSel", onClick: () => p.onSelect({ items: all.filter((x) => endOf(p.project[x.list][x.i]) <= p.t + 0.01) }) },
           { label: "Linked selection", checked: p.linked, onClick: () => p.onLinked(!p.linked) },
         ] },
-        { label: `Selected clips${sel.length ? ` (${sel.length})` : ""}`, icon: "clip", disabled: !sel.length, sub: [
-          { label: "Speed", icon: "clock", sub: SPEEDS.map((s) => ({ label: s === 1 ? "100% (normal)" : `${Math.round(s * 100)}%`, onClick: () => p.onSpeed(sel, s) })) },
+        { label: tr("Selected clips") + (sel.length ? ` (${sel.length})` : ""), icon: "clip", disabled: !sel.length, sub: [
+          { label: "Speed", icon: "clock", sub: SPEEDS.map((s) => ({ label: s === 1 ? tr("100% (normal)") : `${Math.round(s * 100)}%`, onClick: () => p.onSpeed(sel, s) })) },
           { label: "Copy effects", icon: "wand", hint: "Ctrl+Alt+C", disabled: sel.length !== 1, onClick: () => p.onCopyEffects(sel[0]) },
           { label: "Paste effects", icon: "wand", hint: "Ctrl+Alt+V", disabled: !p.canPasteEffects, onClick: () => p.onPasteEffects(sel) },
           { label: "Link (clip and sound)", icon: "link", disabled: !(sel.length === 2 && sel.some((x) => x.list === "video") && sel.some((x) => x.list === "audio")), onClick: () => p.onLink(sel, true) },
@@ -3103,19 +3112,19 @@ function Timeline(p: TimelineProps) {
       x: e.clientX,
       y: e.clientY,
       entries: [
-        { sep: true, label: `Track ${label}` },
+        { sep: true, label: tr("Track {label}", { label }) },
         ...(kind === "video" ? [{ label: "Hidden", checked: !!track.hidden, onClick: () => p.onTrack(kind, k, { hidden: !track.hidden }) }] : []),
         { label: "Locked (no edits)", checked: !!track.locked, onClick: () => p.onTrack(kind, k, { locked: !track.locked }) },
         { label: "Muted", checked: track.mute, onClick: () => p.onTrack(kind, k, { mute: !track.mute }) },
         { label: "Solo", checked: track.solo, onClick: () => p.onTrack(kind, k, { solo: !track.solo }) },
         { label: "Volume 100%", icon: "volume", disabled: track.volume === 1, onClick: () => p.onTrack(kind, k, { volume: 1 }) },
         { sep: true },
-        { label: `Select everything on ${label}`, icon: "checked", disabled: !onTrack.length, onClick: () => p.onSelect({ items: onTrack }) },
+        { label: tr("Select everything on {label}", { label }), icon: "checked", disabled: !onTrack.length, onClick: () => p.onSelect({ items: onTrack }) },
         { label: "Move up", icon: "chevronDown", disabled: up < 0 || up >= tracks.length, onClick: () => p.onMoveTrack(kind, k, up) },
         { label: "Move down", icon: "chevronDown", disabled: down < 0 || down >= tracks.length, onClick: () => p.onMoveTrack(kind, k, down) },
         addTrackMenu,
         { sep: true },
-        { label: `Delete everything on ${label}`, icon: "trash", danger: true, disabled: !onTrack.length, onClick: () => p.onClearTrack(kind, k) },
+        { label: tr("Delete everything on {label}", { label }), icon: "trash", danger: true, disabled: !onTrack.length, onClick: () => p.onClearTrack(kind, k) },
         { label: "Remove track", icon: "x", danger: true, disabled: k === 0, onClick: () => p.onRemoveTrack(kind, k) },
       ],
     });
@@ -3154,7 +3163,7 @@ function Timeline(p: TimelineProps) {
         x: e.clientX,
         y: e.clientY,
         entries: [
-          { sep: true, label: `Marker at ${fmtTime(markers[idx], true)}` },
+          { sep: true, label: tr("Marker at {time}", { time: fmtTime(markers[idx], true) }) },
           { label: "Go to this marker", icon: "play", onClick: () => p.onSeek(markers[idx]) },
           { label: "Delete marker", icon: "trash", danger: true, onClick: () => p.onMarkers(markers.filter((_, k) => k !== idx)) },
           { label: "Delete all markers", icon: "trash", danger: true, onClick: () => p.onMarkers([]) },
@@ -3176,7 +3185,7 @@ function Timeline(p: TimelineProps) {
         entries: [
           { sep: true, label: "Transition" },
           ...QUICK_TRANSITIONS.map((id) => ({ label: transitionLabel(id), checked: p.project.video[i].transition === id, onClick: () => p.onList("video", i, { transition: id }) })),
-          { label: "More styles", icon: "settings", sub: TRANSITIONS.filter((tr) => !QUICK_TRANSITIONS.includes(tr.id)).map((tr) => ({ label: tr.label, checked: p.project.video[i].transition === tr.id, onClick: () => p.onList("video", i, { transition: tr.id }) })) },
+          { label: "More styles", icon: "settings", sub: TRANSITIONS.filter((x) => !QUICK_TRANSITIONS.includes(x.id)).map((x) => ({ label: x.label, checked: p.project.video[i].transition === x.id, onClick: () => p.onList("video", i, { transition: x.id }) })) },
           { sep: true },
           { label: "Remove transition", icon: "trash", danger: true, onClick: () => p.onRemoveTransition(i) },
         ],
@@ -3186,7 +3195,7 @@ function Timeline(p: TimelineProps) {
     if (item && isLocked(p.project, item.dataset.list as ListKey, p.project[item.dataset.list as ListKey][+item.dataset.i!].track)) {
       const list = item.dataset.list as ListKey;
       const k = p.project[list][+item.dataset.i!].track;
-      return setMenu({ x: e.clientX, y: e.clientY, entries: [{ sep: true, label: `${list === "video" ? "V" : "A"}${k + 1} is locked` }, { label: "Unlock the track", icon: "unlock", onClick: () => p.onTrack(list === "video" ? "video" : "audio", k, { locked: false }) }] });
+      return setMenu({ x: e.clientX, y: e.clientY, entries: [{ sep: true, label: tr("{track} is locked", { track: `${list === "video" ? "V" : "A"}${k + 1}` }) }, { label: "Unlock the track", icon: "unlock", onClick: () => p.onTrack(list === "video" ? "video" : "audio", k, { locked: false }) }] });
     }
     if (item) {
       const list = item.dataset.list as ListKey;
@@ -3200,11 +3209,11 @@ function Timeline(p: TimelineProps) {
           x: e.clientX,
           y: e.clientY,
           entries: [
-            { sep: true, label: `${refs.length} items` },
+            { sep: true, label: tr("{n} items", { n: refs.length }) },
             { label: "Duplicate", icon: "plus", hint: "Ctrl+D", onClick: () => p.onDuplicate(refs) },
             { label: "Copy", icon: "clip", hint: "Ctrl+C", onClick: () => p.onCopy(refs) },
             { label: "Mute all", icon: "mute", onClick: () => p.onApply(refs.map((r) => ({ ...r, m: { ...p.project[r.list][r.i], volume: 0 } })), []) },
-            { label: "Speed", icon: "clock", sub: SPEEDS.map((s) => ({ label: s === 1 ? "100% (normal)" : `${Math.round(s * 100)}%`, onClick: () => p.onSpeed(refs, s) })) },
+            { label: "Speed", icon: "clock", sub: SPEEDS.map((s) => ({ label: s === 1 ? tr("100% (normal)") : `${Math.round(s * 100)}%`, onClick: () => p.onSpeed(refs, s) })) },
             ...(p.canPasteEffects ? [{ label: "Paste effects onto all", icon: "wand", hint: "Ctrl+Alt+V", onClick: () => p.onPasteEffects(refs) }] : []),
             ...(refs.length === 2 && refs.some((r) => r.list === "video") && refs.some((r) => r.list === "audio") ? [{ label: "Link them (move and trim together)", icon: "link", onClick: () => p.onLink(refs, true) }] : []),
             ...(refs.some((r) => p.project[r.list][r.i].link) ? [{ label: "Unlink", icon: "link", onClick: () => p.onLink(refs, false) }] : []),
@@ -3222,7 +3231,7 @@ function Timeline(p: TimelineProps) {
         y: e.clientY,
         entries: [
           ...(m.file && p.missing.has(m.file) ? [{ sep: true, label: "The file is missing" } as MenuEntry, { label: "Find the file…", icon: "search", onClick: () => p.onRelink(m.file) }, { sep: true } as MenuEntry] : []),
-          { label: m.text ? "Edit text and effects…" : list === "video" ? "Properties and effects…" : "Volume and properties…", icon: "settings", hint: "Double-click", onClick: () => p.onOpenProps(list, i, e.clientX + 12, e.clientY - 40) },
+          { label: m.text ? "Edit text and effects…" : list === "video" ? "Properties and effects…" : "Volume and properties…", icon: "settings", hint: tr("Double-click"), onClick: () => p.onOpenProps(list, i, e.clientX + 12, e.clientY - 40) },
           ...(list === "video" && !m.text ? [{ label: "Add effect", icon: "wand", sub: EFFECTS.map((d) => ({ label: d.label, disabled: !!m.effects?.some((x) => x.type === d.type), onClick: () => p.onAddEffect(i, d.type) })) }] : []),
           ...(list === "video" && m.effects?.some((x) => x.type !== "text") ? [{ label: "Remove all effects", icon: "x", onClick: () => p.onList("video", i, { effects: m.effects!.filter((x) => x.type === "text") }) }] : []),
           ...(isStill(m)
@@ -3231,7 +3240,7 @@ function Timeline(p: TimelineProps) {
                 { label: "Add volume keyframe here", icon: "volume", onClick: () => p.onList(list, i, { effects: withVolumeKey(m, srcAt(m, Math.max(m.at, Math.min(endOf(m), at)))) }) },
                 { label: "Volume fades", icon: "volume", sub: PRESETS.volume.map((pr) => ({ label: pr.label, onClick: () => p.onList(list, i, { volume: m.volume ? 1 : 0, effects: [...(m.effects ?? []).filter((x) => x.type !== "volume"), { type: "volume", params: { level: { k: ((pr.make(m.start, m.end).level as { k: Key[] }).k.map((x) => [x[0], x[1] * (m.volume || 1), ...x.slice(2)])) as Key[] } } }] }) })) },
               ]),
-          ...(isStill(m) ? [] : [{ label: `Speed (${Math.round(speedOf(m) * 100)}%)`, icon: "clock", sub: SPEEDS.map((s) => ({ label: s === 1 ? "100% (normal)" : `${Math.round(s * 100)}%${s < 1 ? " (slow motion)" : ""}`, checked: Math.abs(speedOf(m) - s) < 1e-6, onClick: () => p.onSpeed([{ list, i }], s) })) }]),
+          ...(isStill(m) ? [] : [{ label: tr("Speed ({n}%)", { n: Math.round(speedOf(m) * 100) }), icon: "clock", sub: SPEEDS.map((s) => ({ label: s === 1 ? tr("100% (normal)") : `${Math.round(s * 100)}%${s < 1 ? tr(" (slow motion)") : ""}`, checked: Math.abs(speedOf(m) - s) < 1e-6, onClick: () => p.onSpeed([{ list, i }], s) })) }]),
           ...(list === "video" && m.effects?.some((x) => x.type !== "text" && x.type !== "volume") ? [{ label: "Copy effects", icon: "wand", hint: "Ctrl+Alt+C", onClick: () => p.onCopyEffects({ list, i }) }] : []),
           ...(list === "video" && p.canPasteEffects ? [{ label: "Paste effects", icon: "wand", hint: "Ctrl+Alt+V", onClick: () => p.onPasteEffects([{ list, i }]) }] : []),
           ...(m.link ? [{ label: "Unlink from its sound/clip", icon: "link", onClick: () => p.onLink([{ list, i }], false) }] : []),
@@ -3264,7 +3273,7 @@ function Timeline(p: TimelineProps) {
       x: e.clientX,
       y: e.clientY,
       entries: [
-        ...(gap > 0.01 ? [{ label: `Close this gap (${fmtTime(gap, true)})`, icon: "chevronsLeft", onClick: () => p.onApply(after.map((x) => ({ list: laneList, i: x.i, m: { ...x.m, at: x.m.at - gap } })), []) }] : []),
+        ...(gap > 0.01 ? [{ label: tr("Close this gap ({time})", { time: fmtTime(gap, true) }), icon: "chevronsLeft", onClick: () => p.onApply(after.map((x) => ({ list: laneList, i: x.i, m: { ...x.m, at: x.m.at - gap } })), []) }] : []),
         { label: "Paste here", icon: "plus", hint: "Ctrl+V", disabled: !p.canPaste, onClick: () => p.onPaste(at) },
         { label: "Add marker here", icon: "marker", onClick: () => p.onMarkers([...markers, at]) },
         { label: "Add text here", icon: "edit", onClick: () => p.onDropText(at, laneKind === "video" ? laneTrack : undefined) },
@@ -3373,7 +3382,7 @@ function Timeline(p: TimelineProps) {
     const lv = levelAt(p.project, p.t, p.peaks, { kind, track: k });
     const db = lv > 1e-5 ? 20 * Math.log10(lv) : -60;
     return (
-      <div className="th-meter" title={lv > 1e-5 ? `${db.toFixed(1)} dB` : "Silent here"}>
+      <div className="th-meter" title={lv > 1e-5 ? `${db.toFixed(1)} dB` : tr("Silent here")}>
         <i className={lv > 1 ? "hot" : lv > 0.5 ? "warm" : ""} style={{ width: `${Math.max(0, Math.min(1, (db + 60) / 60)) * 100}%` }} />
       </div>
     );
@@ -3389,20 +3398,20 @@ function Timeline(p: TimelineProps) {
         <div className="th-row">
           <strong className="th-grip">{label}</strong>
           {kind === "video" && (
-            <button className={`th-btn ${track.hidden ? "on" : ""}`} onClick={() => p.onTrack(kind, k, { hidden: !track.hidden })} title={track.hidden ? "Show this track" : "Hide this track"} aria-pressed={!!track.hidden}>
+            <button className={`th-btn ${track.hidden ? "on" : ""}`} onClick={() => p.onTrack(kind, k, { hidden: !track.hidden })} title={track.hidden ? tr("Show this track") : tr("Hide this track")} aria-pressed={!!track.hidden}>
               <Icon name={track.hidden ? "eyeOff" : "eye"} size={13} />
             </button>
           )}
-          <button className={`th-btn ${track.locked ? "on lock" : ""}`} onClick={() => p.onTrack(kind, k, { locked: !track.locked })} title={track.locked ? "Unlock: allow edits on this track" : "Lock: prevent edits on this track"} aria-pressed={!!track.locked}>
+          <button className={`th-btn ${track.locked ? "on lock" : ""}`} onClick={() => p.onTrack(kind, k, { locked: !track.locked })} title={track.locked ? tr("Unlock: allow edits on this track") : tr("Lock: prevent edits on this track")} aria-pressed={!!track.locked}>
             <Icon name={track.locked ? "lock" : "unlock"} size={12} />
           </button>
-          <button className={`th-btn ${track.mute ? "on mute" : ""}`} onClick={() => p.onTrack(kind, k, { mute: !track.mute })} title="Mute this track's sound" aria-pressed={track.mute}>M</button>
-          <button className={`th-btn ${track.solo ? "on solo" : ""}`} onClick={() => p.onTrack(kind, k, { solo: !track.solo })} title="Solo: hear only soloed tracks" aria-pressed={track.solo}>S</button>
-          <button className="th-btn" onClick={(e) => trackMenu(e, kind, k)} title="More"><Icon name="more" size={13} /></button>
+          <button className={`th-btn ${track.mute ? "on mute" : ""}`} onClick={() => p.onTrack(kind, k, { mute: !track.mute })} title={tr("Mute this track's sound")} aria-pressed={track.mute}>M</button>
+          <button className={`th-btn ${track.solo ? "on solo" : ""}`} onClick={() => p.onTrack(kind, k, { solo: !track.solo })} title={tr("Solo: hear only soloed tracks")} aria-pressed={track.solo}>S</button>
+          <button className="th-btn" onClick={(e) => trackMenu(e, kind, k)} title={tr("More")}><Icon name="more" size={13} /></button>
         </div>
         <div className="th-vol">
           <Icon name="volume" size={11} />
-          <input type="range" min={0} max={2} step={0.01} value={track.volume} onChange={(e) => p.onTrack(kind, k, { volume: +e.target.value }, `track:${kind}${k}`)} onDoubleClick={() => p.onTrack(kind, k, { volume: 1 })} title={`${label} volume ${Math.round(track.volume * 100)}% (double-click: 100%)`} aria-label={`${label} volume`} />
+          <input type="range" min={0} max={2} step={0.01} value={track.volume} onChange={(e) => p.onTrack(kind, k, { volume: +e.target.value }, `track:${kind}${k}`)} onDoubleClick={() => p.onTrack(kind, k, { volume: 1 })} title={tr("{label} volume {n}% (double-click: 100%)", { label, n: Math.round(track.volume * 100) })} aria-label={tr("{label} volume", { label })} />
           <span>{Math.round(track.volume * 100)}%</span>
         </div>
         {meter(kind, k)}
@@ -3441,14 +3450,14 @@ function Timeline(p: TimelineProps) {
         {shownBlends
           .filter((b) => shown.video[b.i].track === k)
           .map((b) => (
-            <div key={`x${b.i}`} data-xfade={b.i} className={`tl-xfade ${p.sel.transition === b.i ? "on" : ""}`} style={{ left: x(b.at), width: Math.max(6, b.len * scale) }} title={`${transitionLabel(shown.video[b.i].transition)} · ${b.len.toFixed(2)}s (the overlap). Drag either end to change it; right-click for styles.`}>
-              <span className="tl-xend in" data-xmove={b.i} title="Where the next clip starts: drag to change the overlap" />
-              {b.from >= 0 && <span className="tl-xend out" data-edge="end" data-list="video" data-i={b.from} title="Where the clip before ends: drag to change the overlap" />}
+            <div key={`x${b.i}`} data-xfade={b.i} className={`tl-xfade ${p.sel.transition === b.i ? "on" : ""}`} style={{ left: x(b.at), width: Math.max(6, b.len * scale) }} title={tr("{name} · {n}s (the overlap). Drag either end to change it; right-click for styles.", { name: tr(transitionLabel(shown.video[b.i].transition)), n: b.len.toFixed(2) })}>
+              <span className="tl-xend in" data-xmove={b.i} title={tr("Where the next clip starts: drag to change the overlap")} />
+              {b.from >= 0 && <span className="tl-xend out" data-edge="end" data-list="video" data-i={b.from} title={tr("Where the clip before ends: drag to change the overlap")} />}
               {b.len * scale > 54 && <span className="tl-xlabel">{transitionLabel(shown.video[b.i].transition)} {b.len.toFixed(1)}s</span>}
             </div>
           ))}
         {dropMarker("video", k)}
-        {k === 0 && !shown.video.some((v) => v.track === 0) && !shown.title && <div className="tl-empty" style={{ width: Math.min(canvasW, view) - 32 }}>Drag clips, videos or images here</div>}
+        {k === 0 && !shown.video.some((v) => v.track === 0) && !shown.title && <div className="tl-empty" style={{ width: Math.min(canvasW, view) - 32 }}>{tr("Drag clips, videos or images here")}</div>}
       </div>
     </div>
   );
@@ -3458,7 +3467,7 @@ function Timeline(p: TimelineProps) {
       <div data-lane={`a${k}`} className={`tl-lane a ${off("audio", k) ? "off" : ""} ${dropAt?.lane === `a${k}` ? "drop-target" : ""} ${trackDrag?.kind === "audio" && trackDrag.to === k && trackDrag.from !== k ? "drop-here" : ""}`} style={{ width: canvasW }} {...dropProps("audio", k)}>
         {shown.audio.map((m, i) => (m.track !== k ? null : item("audio", m, i)))}
         {dropMarker("audio", k)}
-        {k === 0 && !shown.audio.some((a) => a.track === 0) && <span className="tl-hint muted small" style={{ left: x(0) }}>Drag music or sounds here from the Audio tab.</span>}
+        {k === 0 && !shown.audio.some((a) => a.track === 0) && <span className="tl-hint muted small" style={{ left: x(0) }}>{tr("Drag music or sounds here from the Audio tab.")}</span>}
       </div>
     </div>
   );
@@ -3468,42 +3477,42 @@ function Timeline(p: TimelineProps) {
     <div className="timeline2" style={{ height: p.height }}>
       <div className="tl-tools">
         <div className="tl-tools-left">
-          <button className="tool-btn solo-btn tools-btn" onClick={toolsMenu} title="Tools: add, select, speed, effects, markers, In/Out, tracks"><Icon name="toolbox" size={16} /></button>
-          <div className="tool-group" role="group" aria-label="Tools">
-            <button className={`tool-btn ${p.tool === "select" ? "on" : ""}`} onClick={() => p.onTool("select")} title="Selection (V): select, move, trim"><Icon name="pointer" size={15} /></button>
-            <button className={`tool-btn ${p.tool === "track" ? "on" : ""}`} onClick={() => p.onTool("track")} title="Track select forward (A): click to select everything from there on and drag it to make room · Shift: just that track"><Icon name="trackSel" size={15} /></button>
-            <button className={`tool-btn ${p.tool === "razor" ? "on" : ""}`} onClick={() => p.onTool("razor")} title="Razor (C): click a clip to cut it there"><Icon name="scissors" size={15} /></button>
-            <button className={`tool-btn ${p.tool === "slip" ? "on" : ""}`} onClick={() => p.onTool("slip")} title="Slip (Y): drag a clip to change which part of it plays, without moving it"><Icon name="slip" size={15} /></button>
-            <button className={`tool-btn ${p.tool === "hand" ? "on" : ""}`} onClick={() => p.onTool("hand")} title="Hand (H): drag to scroll the timeline"><Icon name="hand" size={15} /></button>
+          <button className="tool-btn solo-btn tools-btn" onClick={toolsMenu} title={tr("Tools: add, select, speed, effects, markers, In/Out, tracks")}><Icon name="toolbox" size={16} /></button>
+          <div className="tool-group" role="group" aria-label={tr("Tools")}>
+            <button className={`tool-btn ${p.tool === "select" ? "on" : ""}`} onClick={() => p.onTool("select")} title={tr("Selection (V): select, move, trim")}><Icon name="pointer" size={15} /></button>
+            <button className={`tool-btn ${p.tool === "track" ? "on" : ""}`} onClick={() => p.onTool("track")} title={tr("Track select forward (A): click to select everything from there on and drag it to make room · Shift: just that track")}><Icon name="trackSel" size={15} /></button>
+            <button className={`tool-btn ${p.tool === "razor" ? "on" : ""}`} onClick={() => p.onTool("razor")} title={tr("Razor (C): click a clip to cut it there")}><Icon name="scissors" size={15} /></button>
+            <button className={`tool-btn ${p.tool === "slip" ? "on" : ""}`} onClick={() => p.onTool("slip")} title={tr("Slip (Y): drag a clip to change which part of it plays, without moving it")}><Icon name="slip" size={15} /></button>
+            <button className={`tool-btn ${p.tool === "hand" ? "on" : ""}`} onClick={() => p.onTool("hand")} title={tr("Hand (H): drag to scroll the timeline")}><Icon name="hand" size={15} /></button>
           </div>
           <div className="tool-group">
-            <button className="tool-btn" onClick={p.onUndo} disabled={!p.canUndo} title="Undo (Ctrl+Z)"><Icon name="undo" size={15} /></button>
-            <button className="tool-btn" onClick={p.onRedo} disabled={!p.canRedo} title="Redo (Ctrl+Y)"><Icon name="redo" size={15} /></button>
+            <button className="tool-btn" onClick={p.onUndo} disabled={!p.canUndo} title={tr("Undo (Ctrl+Z)")}><Icon name="undo" size={15} /></button>
+            <button className="tool-btn" onClick={p.onRedo} disabled={!p.canRedo} title={tr("Redo (Ctrl+Y)")}><Icon name="redo" size={15} /></button>
           </div>
           <div className="tool-group">
-            <button className="tool-btn" onClick={p.onSplitAtPlayhead} title="Split at the playhead (S)"><Icon name="splitAt" size={15} /></button>
-            <button className="tool-btn" onClick={() => p.onRemove(p.sel.items, true)} disabled={!nSel} title="Ripple delete (Shift+Del): delete and close the gap"><Icon name="rippleDel" size={15} /></button>
-            <button className="tool-btn" onClick={p.onRemoveSelected} disabled={!nSel && p.sel.transition === undefined} title="Delete (Del)"><Icon name="trash" size={15} /></button>
-            <button className="tool-btn" onClick={p.onToggleMarker} title="Add or remove a marker at the playhead (M)"><Icon name="marker" size={15} /></button>
+            <button className="tool-btn" onClick={p.onSplitAtPlayhead} title={tr("Split at the playhead (S)")}><Icon name="splitAt" size={15} /></button>
+            <button className="tool-btn" onClick={() => p.onRemove(p.sel.items, true)} disabled={!nSel} title={tr("Ripple delete (Shift+Del): delete and close the gap")}><Icon name="rippleDel" size={15} /></button>
+            <button className="tool-btn" onClick={p.onRemoveSelected} disabled={!nSel && p.sel.transition === undefined} title={tr("Delete (Del)")}><Icon name="trash" size={15} /></button>
+            <button className="tool-btn" onClick={p.onToggleMarker} title={tr("Add or remove a marker at the playhead (M)")}><Icon name="marker" size={15} /></button>
           </div>
-          <button className={`tool-btn solo-btn ${p.snapping ? "on" : ""}`} onClick={() => p.onSnapping(!p.snapping)} aria-pressed={p.snapping} title="Snapping: edges stick to other clips and the playhead"><Icon name="magnet" size={15} /></button>
-          <button className={`tool-btn solo-btn ${p.linked ? "on" : ""}`} onClick={() => p.onLinked(!p.linked)} aria-pressed={p.linked} title="Linked selection: a clip and its detached sound move, trim and split together"><Icon name="link" size={15} /></button>
-          {nSel > 1 && <span className="sel-count">{nSel} selected</span>}
+          <button className={`tool-btn solo-btn ${p.snapping ? "on" : ""}`} onClick={() => p.onSnapping(!p.snapping)} aria-pressed={p.snapping} title={tr("Snapping: edges stick to other clips and the playhead")}><Icon name="magnet" size={15} /></button>
+          <button className={`tool-btn solo-btn ${p.linked ? "on" : ""}`} onClick={() => p.onLinked(!p.linked)} aria-pressed={p.linked} title={tr("Linked selection: a clip and its detached sound move, trim and split together")}><Icon name="link" size={15} /></button>
+          {nSel > 1 && <span className="sel-count">{tr("{n} selected", { n: nSel })}</span>}
         </div>
-        <div className="transport" role="group" aria-label="Playback">
-          <button className="tool-btn" onClick={() => p.onSeek(0)} title="Go to start (Home)"><Icon name="stepBack" size={14} /></button>
-          <button className="tool-btn" onClick={() => p.onJumpEdit(-1)} title="Previous edit (↑)"><Icon name="chevronsLeft" size={15} /></button>
-          <button className="tool-btn" onClick={() => p.onSeek(p.t - FRAME)} title="Back one frame (←)"><Icon name="back" size={15} /></button>
-          <button className="tool-btn play" onClick={p.onPlay} disabled={!p.project.video.length} title="Play / pause (Space)"><Icon name={p.playing ? "pause" : "play"} size={16} /></button>
-          <button className="tool-btn" onClick={() => p.onSeek(p.t + FRAME)} title="Forward one frame (→)"><Icon name="chevronRight" size={15} /></button>
-          <button className="tool-btn" onClick={() => p.onJumpEdit(1)} title="Next edit (↓)"><Icon name="chevronsRight" size={15} /></button>
-          <button className="tool-btn" onClick={() => p.onSeek(p.total)} title="Go to end (End)"><Icon name="stepFwd" size={14} /></button>
+        <div className="transport" role="group" aria-label={tr("Playback")}>
+          <button className="tool-btn" onClick={() => p.onSeek(0)} title={tr("Go to start (Home)")}><Icon name="stepBack" size={14} /></button>
+          <button className="tool-btn" onClick={() => p.onJumpEdit(-1)} title={tr("Previous edit (↑)")}><Icon name="chevronsLeft" size={15} /></button>
+          <button className="tool-btn" onClick={() => p.onSeek(p.t - FRAME)} title={tr("Back one frame (←)")}><Icon name="back" size={15} /></button>
+          <button className="tool-btn play" onClick={p.onPlay} disabled={!p.project.video.length} title={tr("Play / pause (Space)")}><Icon name={p.playing ? "pause" : "play"} size={16} /></button>
+          <button className="tool-btn" onClick={() => p.onSeek(p.t + FRAME)} title={tr("Forward one frame (→)")}><Icon name="chevronRight" size={15} /></button>
+          <button className="tool-btn" onClick={() => p.onJumpEdit(1)} title={tr("Next edit (↓)")}><Icon name="chevronsRight" size={15} /></button>
+          <button className="tool-btn" onClick={() => p.onSeek(p.total)} title={tr("Go to end (End)")}><Icon name="stepFwd" size={14} /></button>
           <span className="timecode">{fmtTime(p.t, true)} <span className="muted">/ {fmtTime(p.total, true)}</span></span>
         </div>
         <div className="tl-tools-right">
-          <button className="icon-btn" onClick={() => zoomBy(1 / 1.4)} title="Zoom out (Ctrl + scroll)"><Icon name="winMin" size={14} /></button>
-          <button className="btn ghost small" onClick={fit} title="Fit the whole edit">Fit</button>
-          <button className="icon-btn" onClick={() => zoomBy(1.4)} title="Zoom in (Ctrl + scroll)"><Icon name="plus" size={14} /></button>
+          <button className="icon-btn" onClick={() => zoomBy(1 / 1.4)} title={tr("Zoom out (Ctrl + scroll)")}><Icon name="winMin" size={14} /></button>
+          <button className="btn ghost small" onClick={fit} title={tr("Fit the whole edit")}>{tr("Fit")}</button>
+          <button className="icon-btn" onClick={() => zoomBy(1.4)} title={tr("Zoom in (Ctrl + scroll)")}><Icon name="plus" size={14} /></button>
         </div>
       </div>
       <div
@@ -3528,9 +3537,9 @@ function Timeline(p: TimelineProps) {
               {ticks.map((s) => (
                 <span key={s} style={{ left: x(s) }}>{fmtTime(s)}</span>
               ))}
-              {p.range && <span className="tl-range" style={{ left: x(p.range[0]), width: (p.range[1] - p.range[0]) * scale }} title={`In ${fmtTime(p.range[0], true)} → Out ${fmtTime(p.range[1], true)} · Export can export just this part`} />}
+              {p.range && <span className="tl-range" style={{ left: x(p.range[0]), width: (p.range[1] - p.range[0]) * scale }} title={tr("In {from} → Out {to} · Export can export just this part", { from: fmtTime(p.range[0], true), to: fmtTime(p.range[1], true) })} />}
               {markers.map((m, idx) => (
-                <span key={idx} data-marker={idx} className="tl-marker" style={{ left: x(liveMarker?.idx === idx ? liveMarker.t : m) }} title={`Marker at ${fmtTime(m, true)} · drag to move · right-click to delete`} />
+                <span key={idx} data-marker={idx} className="tl-marker" style={{ left: x(liveMarker?.idx === idx ? liveMarker.t : m) }} title={tr("Marker at {time} · drag to move · right-click to delete", { time: fmtTime(m, true) })} />
               ))}
               <span className="tl-grip" style={{ left: x(p.t) }} />
             </div>
@@ -3575,33 +3584,33 @@ function withVolumeKey(m: Media, src: number): Effect[] {
 type Hint = [keys: string, what: string][];
 /** The hint bar's text for what's under the pointer, the drag going on, or what's selected. */
 const HINTS: Record<string, Hint> = {
-  razor: [["Click a clip", "cut it there"], ["Esc / V", "back to the selection tool"]],
-  "tool-track": [["Click", "select everything from there on, on every track"], ["Shift+click", "just this track"], ["Drag", "move it all to make room"], ["Esc", "selection tool"]],
-  "tool-slip": [["Drag a clip", "change which part of it plays; it stays in place"], ["Esc", "selection tool"]],
-  "tool-hand": [["Drag", "scroll the timeline any way"], ["Esc", "selection tool"]],
-  marker: [["Drag", "move the marker"], ["Click", "go there"], ["Right-click", "delete"], ["↑ / ↓", "jump between markers and edits"]],
-  "drag-marker": [["Release", "put the marker here (snaps to clip edges)"]],
-  "drag-slip": [["Sideways", "slide the clip's content under it"], ["Release", "keep it"]],
-  head: [["Drag", "move the track up or down"], ["Right-click", "track options"], ["M / S", "mute, solo"]],
-  key: [["Drag sideways", "move the keyframe"], ["Drag up/down", "change the volume there (on the volume line)"], ["Right-click", "smooth or linear"], ["Double-click", "edit keyframes"]],
-  "xfade": [["Right-click", "transition styles"], ["Drag either end", "make it longer or shorter"], ["Del", "remove it (cut instead)"]],
-  "xfade-edge": [["Drag", "change how long the two clips overlap (the transition's length)"]],
-  edge: [["Drag", "trim"], ["Ctrl+drag", "trim and keep the clips after it attached"]],
-  fx: [["Click", "edit this clip's effects and keyframes"]],
-  item: [["Double-click", "volume, effects, keyframes"], ["Drag", "move (also to another track)"], ["Alt+drag", "copy"], ["Shift+click", "select more"], ["Right-click", "more"]],
-  sound: [["Double-click", "volume and fades"], ["Drag", "move"], ["Right-click", "fades, volume keyframes"], ["Alt+drag", "copy"]],
-  ruler: [["Click or drag", "move the playhead"]],
-  empty: [["Drag", "select with a box"], ["Click", "move the playhead"], ["Right-click", "close a gap, paste, add text"], ["Middle mouse", "pan"], ["Ctrl+scroll", "zoom"]],
-  "frame-text": [["Drag", "place the text (snaps to the guides)"], ["Alt+drag", "place it freely"], ["Guides", "thirds, grids, safe margins"]],
-  "drag-move": [["Release", "drop it here"], ["Hold over another track", "move it there"], ["Snap", "edges stick to clips and the playhead"]],
-  "drag-group": [["Release", "drop them here"], ["Up / down", "they change tracks together"]],
-  "drag-copy": [["Release", "drop a copy here (the original stays)"]],
-  "drag-trim": [["Release", "set the new edge"], ["Snap", "edges stick to clips and the playhead"]],
-  "drag-ripple": [["Release", "trim; the clips after it move with the edge"]],
-  "drag-box": [["Release", "select everything the box touches"], ["Shift", "add to what's selected"]],
-  "drag-key": [["Release", "drop the keyframe here (it snaps to the playhead)"]],
-  "drag-key-volume": [["Up / down", "louder or quieter"], ["Sideways", "move it in time"]],
-  "drag-track": [["Release", "put the track here (its clips go with it)"]],
+  razor: [[mark("Click a clip"), mark("cut it there")], [mark("Esc / V"), mark("back to the selection tool")]],
+  "tool-track": [[mark("Click"), mark("select everything from there on, on every track")], [mark("Shift+click"), mark("just this track")], [mark("Drag"), mark("move it all to make room")], [mark("Esc"), mark("selection tool")]],
+  "tool-slip": [[mark("Drag a clip"), mark("change which part of it plays; it stays in place")], [mark("Esc"), mark("selection tool")]],
+  "tool-hand": [[mark("Drag"), mark("scroll the timeline any way")], [mark("Esc"), mark("selection tool")]],
+  marker: [[mark("Drag"), mark("move the marker")], [mark("Click"), mark("go there")], [mark("Right-click"), mark("delete")], [mark("↑ / ↓"), mark("jump between markers and edits")]],
+  "drag-marker": [[mark("Release"), mark("put the marker here (snaps to clip edges)")]],
+  "drag-slip": [[mark("Sideways"), mark("slide the clip's content under it")], [mark("Release"), mark("keep it")]],
+  head: [[mark("Drag"), mark("move the track up or down")], [mark("Right-click"), mark("track options")], [mark("M / S"), mark("mute, solo")]],
+  key: [[mark("Drag sideways"), mark("move the keyframe")], [mark("Drag up/down"), mark("change the volume there (on the volume line)")], [mark("Right-click"), mark("smooth or linear")], [mark("Double-click"), mark("edit keyframes")]],
+  "xfade": [[mark("Right-click"), mark("transition styles")], [mark("Drag either end"), mark("make it longer or shorter")], [mark("Del"), mark("remove it (cut instead)")]],
+  "xfade-edge": [[mark("Drag"), mark("change how long the two clips overlap (the transition's length)")]],
+  edge: [[mark("Drag"), mark("trim")], [mark("Ctrl+drag"), mark("trim and keep the clips after it attached")]],
+  fx: [[mark("Click"), mark("edit this clip's effects and keyframes")]],
+  item: [[mark("Double-click"), mark("volume, effects, keyframes")], [mark("Drag"), mark("move (also to another track)")], [mark("Alt+drag"), mark("copy")], [mark("Shift+click"), mark("select more")], [mark("Right-click"), mark("more")]],
+  sound: [[mark("Double-click"), mark("volume and fades")], [mark("Drag"), mark("move")], [mark("Right-click"), mark("fades, volume keyframes")], [mark("Alt+drag"), mark("copy")]],
+  ruler: [[mark("Click or drag"), mark("move the playhead")]],
+  empty: [[mark("Drag"), mark("select with a box")], [mark("Click"), mark("move the playhead")], [mark("Right-click"), mark("close a gap, paste, add text")], [mark("Middle mouse"), mark("pan")], [mark("Ctrl+scroll"), mark("zoom")]],
+  "frame-text": [[mark("Drag"), mark("place the text (snaps to the guides)")], [mark("Alt+drag"), mark("place it freely")], [mark("Guides"), mark("thirds, grids, safe margins")]],
+  "drag-move": [[mark("Release"), mark("drop it here")], [mark("Hold over another track"), mark("move it there")], [mark("Snap"), mark("edges stick to clips and the playhead")]],
+  "drag-group": [[mark("Release"), mark("drop them here")], [mark("Up / down"), mark("they change tracks together")]],
+  "drag-copy": [[mark("Release"), mark("drop a copy here (the original stays)")]],
+  "drag-trim": [[mark("Release"), mark("set the new edge")], [mark("Snap"), mark("edges stick to clips and the playhead")]],
+  "drag-ripple": [[mark("Release"), mark("trim; the clips after it move with the edge")]],
+  "drag-box": [[mark("Release"), mark("select everything the box touches")], [mark("Shift"), mark("add to what's selected")]],
+  "drag-key": [[mark("Release"), mark("drop the keyframe here (it snaps to the playhead)")]],
+  "drag-key-volume": [[mark("Up / down"), mark("louder or quieter")], [mark("Sideways"), mark("move it in time")]],
+  "drag-track": [[mark("Release"), mark("put the track here (its clips go with it)")]],
 };
 
 function HintBar({ hover, tool, sel, project }: { hover: string | null; tool: Tool; sel: Selection; project: Project }) {
@@ -3609,31 +3618,31 @@ function HintBar({ hover, tool, sel, project }: { hover: string | null; tool: To
   let label: string;
   if (hover && HINTS[hover]) {
     hint = HINTS[hover];
-    label = hover.startsWith("drag") ? "Dragging" : tool === "razor" ? "Razor" : "Here";
+    label = hover.startsWith("drag") ? mark("Dragging") : tool === "razor" ? mark("Razor") : mark("Here");
   } else if (tool === "razor") {
-    [hint, label] = [HINTS.razor, "Razor"];
+    [hint, label] = [HINTS.razor, mark("Razor")];
   } else if (sel.items.length > 1) {
-    [hint, label] = [[["Drag", "move them together, also to other tracks"], ["Ctrl+D", "duplicate"], ["Ctrl+C", "copy"], ["Del", "delete"], ["Shift+Del", "delete and close the gaps"], ["Right-click", "mute all, add an effect to all"]], `${sel.items.length} selected`];
+    [hint, label] = [[[mark("Drag"), mark("move them together, also to other tracks")], [mark("Ctrl+D"), mark("duplicate")], [mark("Ctrl+C"), mark("copy")], [mark("Del"), mark("delete")], [mark("Shift+Del"), mark("delete and close the gaps")], [mark("Right-click"), mark("mute all, add an effect to all")]], tr("{n} selected", { n: sel.items.length })];
   } else if (sel.items.length === 1) {
     const r = sel.items[0];
     const m = project[r.list][r.i] as VideoItem | undefined;
-    label = m?.text ? "Text" : r.list === "audio" ? "Sound" : "Clip";
+    label = m?.text ? mark("Text") : r.list === "audio" ? mark("Sound") : mark("Clip");
     hint = m?.text
-      ? [["Drag it on the video", "place it"], ["Double-click", "edit the text, size, color"], ["Presets", "fade or slide it in"]]
-      : [["Double-click", r.list === "audio" ? "volume and fades" : "volume, effects, keyframes"], ["S", "split at the playhead"], ["Ctrl+D", "duplicate"], ["Del", "delete"], ["Alt+drag", "copy"]];
+      ? [[mark("Drag it on the video"), mark("place it")], [mark("Double-click"), mark("edit the text, size, color")], [mark("Presets"), mark("fade or slide it in")]]
+      : [["Double-click", r.list === "audio" ? mark("volume and fades") : mark("volume, effects, keyframes")], [mark("S"), mark("split at the playhead")], [mark("Ctrl+D"), mark("duplicate")], [mark("Del"), mark("delete")], [mark("Alt+drag"), mark("copy")]];
   } else if (sel.transition !== undefined) {
-    [hint, label] = [HINTS.xfade, "Transition"];
+    [hint, label] = [HINTS.xfade, mark("Transition")];
   } else if (!project.video.length && !project.audio.length) {
-    [hint, label] = [[["Drag from the left", "clips, sounds, text and effects onto the timeline"], ["Auto-edit", "let Klipno make a first cut"]], "Start"];
+    [hint, label] = [[[mark("Drag from the left"), mark("clips, sounds, text and effects onto the timeline")], [mark("Auto-edit"), mark("let Klipno make a first cut")]], mark("Start")];
   } else {
-    [hint, label] = [[["Click", "select"], ["Double-click a clip", "volume, effects, keyframes"], ["Space", "play"], ["Right-click", "anything for more"], ["Ctrl+S", "save"]], "Tips"];
+    [hint, label] = [[[mark("Click"), mark("select")], [mark("Double-click a clip"), mark("volume, effects, keyframes")], [mark("Space"), mark("play")], [mark("Right-click"), mark("anything for more")], [mark("Ctrl+S"), mark("save")]], mark("Tips")];
   }
   return (
     <footer className="hint-bar" aria-live="polite">
-      <span className="hint-label">{label}</span>
+      <span className="hint-label">{tr(label)}</span>
       {hint.map(([k, what]) => (
         <span key={k} className="hint">
-          <kbd>{k}</kbd> {what}
+          <kbd>{tr(k)}</kbd> {tr(what)}
         </span>
       ))}
     </footer>
@@ -3666,16 +3675,16 @@ function TlItem({ list, index, item, clip, name, left, width, scale, selected, m
       data-i={index}
       className={`${list === "video" ? "tl-item" : "tl-sound"} ${v.text ? "text" : ""} ${selected ? "selected" : ""} ${moving ? "dragged" : ""} ${isImage(item.file) ? "image" : ""} ${item.volume === 0 ? "muted" : ""} ${fxTarget ? "fx-target" : ""} ${missing ? "missing" : ""}`}
       style={{ left, width, backgroundImage: thumb ? `url("${fileUrl(thumb)}")` : undefined }}
-      title={missing ? `${name}: the file is missing (moved or deleted). Right-click to find it.` : `${name} · ${fmtTime(len(item), true)} · double-click for volume and effects`}
+      title={missing ? tr("{name}: the file is missing (moved or deleted). Right-click to find it.", { name }) : tr("{name} · {time} · double-click for volume and effects", { name, time: fmtTime(len(item), true) })}
     >
       <span className="tl-label">
         {list === "audio" && <Icon name={item.volume === 0 ? "mute" : "volume"} size={11} />}
         {v.text && <Icon name="edit" size={11} />} {name} · {fmtTime(len(item))}
       </span>
       <span className="tl-badges">
-        {sp !== 1 && <span className="tl-badge" title={`Speed ${Math.round(sp * 100)}%`}>{Math.round(sp * 100)}%</span>}
-        {item.link && <span className="tl-badge link" title="Linked: moves and trims with its clip/sound"><Icon name="link" size={10} /></span>}
-        {fx > 0 && <span className="tl-fx" title="Effects: click to edit">fx{fx > 1 ? ` ${fx}` : ""}</span>}
+        {sp !== 1 && <span className="tl-badge" title={tr("Speed {n}%", { n: Math.round(sp * 100) })}>{Math.round(sp * 100)}%</span>}
+        {item.link && <span className="tl-badge link" title={tr("Linked: moves and trims with its clip/sound")}><Icon name="link" size={10} /></span>}
+        {fx > 0 && <span className="tl-fx" title={tr("Effects: click to edit")}>fx{fx > 1 ? ` ${fx}` : ""}</span>}
       </span>
       {list === "video" && item.volume === 0 && !isStill(item) && <span className="tl-muted"><Icon name="mute" size={11} /></span>}
       {env && (
@@ -3718,8 +3727,8 @@ function AutoMontage(props: {
   const [songQuery, setSongQuery] = useState("");
   const [pace, setPace] = useState(0);
   const [withTitle, setWithTitle] = useState(false);
-  const [title, setTitle] = useState("Highlights");
-  const [subtitle, setSubtitle] = useState(() => new Date().toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" }));
+  const [title, setTitle] = useState(() => tr("Highlights"));
+  const [subtitle, setSubtitle] = useState(() => new Date().toLocaleDateString(lang(), { weekday: "long", month: "long", day: "numeric" }));
   const [gameAudio, setGameAudio] = useState(true);
   const [busy, setBusy] = useState<{ pct: number; label: string } | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
@@ -3752,10 +3761,10 @@ function AutoMontage(props: {
     a.play().then(() => setPlaying(s.path), () => setPlaying(null));
   };
   const create = async () => {
-    if (props.hasEdit && !(await confirm({ title: "Replace your current edit?", body: "Auto-edit replaces what's on the timeline. You can undo this.", confirmLabel: "Replace" }))) return;
+    if (props.hasEdit && !(await confirm({ title: tr("Replace your current edit?"), body: tr("Auto-edit replaces what's on the timeline. You can undo this."), confirmLabel: tr("Replace") }))) return;
     audio.current?.pause();
     setPlaying(null);
-    setBusy({ pct: 0, label: "Starting…" });
+    setBusy({ pct: 0, label: mark("Starting…") });
     const un = await listen<{ pct: number; label: string }>("edit-progress", (e) => setBusy(e.payload));
     try {
       const time = (p: string) => props.clips?.find((c) => c.path === p)?.modified ?? 0;
@@ -3763,7 +3772,7 @@ function AutoMontage(props: {
       const p = await api.autoMontage({ clips: ordered, music, beatsPerClip: pace, gameAudio, title: withTitle ? { text: title, subtitle, duration: 0 } : null, accent: "" });
       props.onCreated(p);
     } catch (e) {
-      props.toasts.push({ kind: "error", title: "Couldn't make the montage", body: errText(e) });
+      props.toasts.push({ kind: "error", title: tr("Couldn't make the montage"), body: errText(e) });
       setBusy(null);
     } finally {
       un();
@@ -3776,82 +3785,82 @@ function AutoMontage(props: {
         <audio ref={audio} onEnded={() => setPlaying(null)} />
         <div className="trimmer-head">
           <div>
-            <h2 id="auto-title">Auto-edit</h2>
-            <p className="muted small">Klipno picks the best moment of each clip{music ? " and cuts them on the beat of your song" : ""}. Everything stays editable on the timeline.</p>
+            <h2 id="auto-title">{tr("Auto-edit")}</h2>
+            <p className="muted small">{music ? tr("Klipno picks the best moment of each clip and cuts them on the beat of your song. Everything stays editable on the timeline.") : tr("Klipno picks the best moment of each clip. Everything stays editable on the timeline.")}</p>
           </div>
-          <button className="icon-btn" onClick={props.onClose} disabled={!!busy} aria-label="Close"><Icon name="x" size={18} /></button>
+          <button className="icon-btn" onClick={props.onClose} disabled={!!busy} aria-label={tr("Close")}><Icon name="x" size={18} /></button>
         </div>
         <div className="auto-cols">
           <section>
             <div className="insp-row">
-              <h4>1 · Clips ({picked.length})</h4>
+              <h4>1 · {tr("Clips")} ({picked.length})</h4>
               <div className="seg">
                 {(["today", "favorites", "all"] as const).map((s) => (
-                  <button key={s} className={source === s ? "on" : ""} onClick={() => setSource(s)}>{s === "today" ? "Today" : s === "favorites" ? "Favorites" : "All"}</button>
+                  <button key={s} className={source === s ? "on" : ""} onClick={() => setSource(s)}>{s === "today" ? tr("Today") : s === "favorites" ? tr("Favorites") : tr("All")}</button>
                 ))}
               </div>
             </div>
             <div className="auto-clips">
-              {!shown.length && <span className="muted small">No clips here.</span>}
+              {!shown.length && <span className="muted small">{tr("No clips here.")}</span>}
               {shown.map((c) => {
                 const on = picked.includes(c.path);
                 return (
                   <label key={c.path} className={`auto-clip ${on ? "on" : ""}`}>
                     <input type="checkbox" checked={on} onChange={() => setPicked((p) => (on ? p.filter((x) => x !== c.path) : [...p, c.path]))} />
                     <span>{clipTitle(c)}</span>
-                    <small>{new Date(c.modified).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</small>
+                    <small>{new Date(c.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</small>
                   </label>
                 );
               })}
             </div>
           </section>
           <section>
-            <h4>2 · Music</h4>
+            <h4>2 · {tr("Music")}</h4>
             <label className="search bin-search">
               <Icon name="search" />
-              <input placeholder="Search your sounds" value={songQuery} onChange={(e) => setSongQuery(e.target.value)} />
+              <input placeholder={tr("Search your sounds")} value={songQuery} onChange={(e) => setSongQuery(e.target.value)} />
             </label>
             <div className="tracks">
               <div className={`track ${music === "" ? "on" : ""}`}>
                 <span className="icon-btn" aria-hidden><Icon name="mute" /></span>
                 <button className="track-pick" onClick={() => setMusic("")} aria-pressed={music === ""}>
-                  <strong>No music</strong>
-                  <small>Clips keep their own sound</small>
+                  <strong>{tr("No music")}</strong>
+                  <small>{tr("Clips keep their own sound")}</small>
                 </button>
               </div>
               {songs.map((s) => (
                 <div key={s.path} className={`track ${music === s.path ? "on" : ""}`}>
-                  <button className="icon-btn" onClick={() => preview(s)} aria-label={playing === s.path ? "Stop preview" : "Preview"}><Icon name={playing === s.path ? "pause" : "play"} /></button>
+                  <button className="icon-btn" onClick={() => preview(s)} aria-label={playing === s.path ? tr("Stop preview") : tr("Preview")}><Icon name={playing === s.path ? "pause" : "play"} /></button>
                   <button className="track-pick" onClick={() => setMusic(s.path)} aria-pressed={music === s.path}>
                     <strong>{s.name}</strong>
-                    <small>{s.folder}</small>
+                    <small>{s.folder === "Imported" ? tr("Imported") : s.folder}</small>
                   </button>
                 </div>
               ))}
-              {props.sounds?.length === 0 && <span className="muted small">Add a folder with your music in the editor's Sounds tab.</span>}
+              {props.sounds?.length === 0 && <span className="muted small">{tr("Add a folder with your music in the editor's Sounds tab.")}</span>}
             </div>
-            <h4>3 · Style</h4>
+            <h4>3 · {tr("Style")}</h4>
             <div className="insp-row">
-              <span className="muted small">Pace</span>
+              <span className="muted small">{tr("Pace")}</span>
               <div className="seg">
-                {[[0, "Auto"], [2, "Fast"], [4, "Normal"], [8, "Chill"]].map(([v, l]) => (
-                  <button key={v} className={pace === v ? "on" : ""} onClick={() => setPace(v as number)}>{l}</button>
+                {[[0, mark("Auto")], [2, mark("Fast")], [4, mark("Normal")], [8, mark("Chill")]].map(([v, l]) => (
+                  <button key={v} className={pace === v ? "on" : ""} onClick={() => setPace(v as number)}>{tr(l as string)}</button>
                 ))}
               </div>
             </div>
             <div className="insp-row">
-              <span className="muted small">Title card</span>
+              <span className="muted small">{tr("Title card")}</span>
               <button role="switch" aria-checked={withTitle} className={`toggle ${withTitle ? "on" : ""}`} onClick={() => setWithTitle(!withTitle)}><span /></button>
             </div>
             {withTitle && (
               <div className="row">
-                <input className="grow" value={title} maxLength={60} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
-                <input className="grow" value={subtitle} maxLength={80} onChange={(e) => setSubtitle(e.target.value)} placeholder="Subtitle" />
+                <input className="grow" value={title} maxLength={60} onChange={(e) => setTitle(e.target.value)} placeholder={tr("Title")} />
+                <input className="grow" value={subtitle} maxLength={80} onChange={(e) => setSubtitle(e.target.value)} placeholder={tr("Subtitle")} />
               </div>
             )}
             {music && (
               <div className="insp-row">
-                <span className="muted small">Keep clip sound under the music</span>
+                <span className="muted small">{tr("Keep clip sound under the music")}</span>
                 <button role="switch" aria-checked={gameAudio} className={`toggle ${gameAudio ? "on" : ""}`} onClick={() => setGameAudio(!gameAudio)}><span /></button>
               </div>
             )}
@@ -3861,12 +3870,13 @@ function AutoMontage(props: {
           {busy ? (
             <div className="progress grow">
               <div style={{ width: `${Math.round(busy.pct * 100)}%` }} />
-              <span>{busy.label}</span>
+              {/* Stage names come from montage.rs `progress()`. */}
+              <span>{tr(busy.label)}</span>
             </div>
           ) : (
             <>
-              <button className="btn ghost" onClick={props.onClose}>Cancel</button>
-              <button className="btn primary" onClick={create} disabled={picked.length < 2}><Icon name="wand" /> {picked.length < 2 ? "Pick at least 2 clips" : "Create montage"}</button>
+              <button className="btn ghost" onClick={props.onClose}>{tr("Cancel")}</button>
+              <button className="btn primary" onClick={create} disabled={picked.length < 2}><Icon name="wand" /> {picked.length < 2 ? tr("Pick at least 2 clips") : tr("Create montage")}</button>
             </>
           )}
         </div>

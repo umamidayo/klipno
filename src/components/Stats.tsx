@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { api, Clip, fmtDuration } from "../lib/api";
 import { byHour, inRange, perDay, perWeek, Range, streak, topGames } from "../lib/stats";
 import type { ReactNode } from "react";
+import { lang, mark, t as tr } from "../lib/i18n";
 
 const RANGE_KEY = "klipno.statsRange";
 const RANGES: { id: Range; label: string }[] = [
-  { id: "week", label: "7 days" },
-  { id: "month", label: "30 days" },
-  { id: "all", label: "All time" },
+  { id: "week", label: mark("7 days") },
+  { id: "month", label: mark("30 days") },
+  { id: "all", label: mark("All time") },
 ];
 
 /** "Your stats" on Home: totals, activity over time, top games and time of day. `clips` excludes montages. */
@@ -44,20 +45,20 @@ export function Stats({ clips }: { clips: Clip[] }) {
   const now = Date.now();
   const shown = useMemo(() => inRange(clips, range, now), [clips, range]);
   const footage = durations ? shown.reduce((s, c) => s + (durations.get(c.path) ?? 0), 0) : null;
-  const games = new Set(shown.map((c) => c.folder || "Unsorted")).size;
+  const games = new Set(shown.map((c) => c.folder || "\0")).size;
   const days = streak(clips, now);
   const favorites = shown.filter((c) => c.favorite).length;
 
   const activity = useMemo(() => {
-    const fmtDay = (t: number) => new Date(t).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    const fmtDay = (t: number) => new Date(t).toLocaleDateString(lang(), { weekday: "short", month: "short", day: "numeric" });
     if (range === "all") {
-      return perWeek(clips, 26, now).map((w) => ({ key: w.start, value: w.count, label: `Week of ${new Date(w.start).toLocaleDateString([], { month: "short", day: "numeric" })}`, axis: new Date(w.start).toLocaleDateString([], { month: "short" }) }));
+      return perWeek(clips, 26, now).map((w) => ({ key: w.start, value: w.count, label: tr("Week of {date}", { date: new Date(w.start).toLocaleDateString(lang(), { month: "short", day: "numeric" }) }), axis: new Date(w.start).toLocaleDateString(lang(), { month: "short" }) }));
     }
     return perDay(clips, range === "week" ? 7 : 30, now).map((d) => ({
       key: d.start,
       value: d.count,
       label: fmtDay(d.start),
-      axis: range === "week" ? new Date(d.start).toLocaleDateString([], { weekday: "short" }) : new Date(d.start).toLocaleDateString([], { month: "short", day: "numeric" }),
+      axis: range === "week" ? new Date(d.start).toLocaleDateString(lang(), { weekday: "short" }) : new Date(d.start).toLocaleDateString(lang(), { month: "short", day: "numeric" }),
     }));
   }, [clips, range]);
   const busiest = activity.reduce((m, d) => (d.value > m.value ? d : m), { value: 0, label: "" });
@@ -68,35 +69,35 @@ export function Stats({ clips }: { clips: Clip[] }) {
   return (
     <section className="home-section stats">
       <div className="home-section-head">
-        <h2>Your stats</h2>
+        <h2>{tr("Your stats")}</h2>
         <div className="spacer" />
-        <div className="seg" role="group" aria-label="Time range">
+        <div className="seg" role="group" aria-label={tr("Time range")}>
           {RANGES.map((r) => (
-            <button key={r.id} className={range === r.id ? "on" : ""} onClick={() => setRange(r.id)}>{r.label}</button>
+            <button key={r.id} className={range === r.id ? "on" : ""} onClick={() => setRange(r.id)}>{tr(r.label)}</button>
           ))}
         </div>
       </div>
 
       <div className="kpis">
-        <Kpi label="Clips" value={shown.length.toLocaleString()} />
-        <Kpi label="Footage" value={footage === null ? "…" : fmtDuration(footage)} />
-        <Kpi label={games === 1 ? "Game" : "Games"} value={games} />
-        <Kpi label="Favorites" value={favorites} />
-        <Kpi label="Day streak" value={days} hint={days ? "days in a row with a clip" : "clip something today to start one"} />
-        <Kpi label={range === "all" ? "Busiest week" : "Busiest day"} value={busiest.value || "—"} hint={busiest.value ? busiest.label : undefined} />
+        <Kpi label={tr("Clips")} value={shown.length.toLocaleString(lang())} />
+        <Kpi label={tr("Footage")} value={footage === null ? "…" : fmtDuration(footage)} />
+        <Kpi label={games === 1 ? tr("Game") : tr("Games")} value={games} />
+        <Kpi label={tr("Favorites")} value={favorites} />
+        <Kpi label={tr("Day streak")} value={days} hint={days ? tr("days in a row with a clip") : tr("clip something today to start one")} />
+        <Kpi label={range === "all" ? tr("Busiest week") : tr("Busiest day")} value={busiest.value || "—"} hint={busiest.value ? busiest.label : undefined} />
       </div>
 
       {shown.length === 0 ? (
-        <p className="muted stats-empty">No clips in this period yet.</p>
+        <p className="muted stats-empty">{tr("No clips in this period yet.")}</p>
       ) : (
         <div className="charts">
-          <Chart title={range === "all" ? "Clips per week" : "Clips per day"} sub={range === "all" ? "Last 26 weeks" : undefined} wide>
+          <Chart title={range === "all" ? tr("Clips per week") : tr("Clips per day")} sub={range === "all" ? tr("Last 26 weeks") : undefined} wide>
             <Columns data={activity} unit="clip" axisEvery={range === "month" ? 5 : range === "all" ? 4 : 1} />
           </Chart>
-          <Chart title="Top games" sub="By number of clips">
+          <Chart title={tr("Top games")} sub={tr("By number of clips")}>
             <Bars data={top} unit="clip" />
           </Chart>
-          <Chart title="When you clip" sub="By hour of day">
+          <Chart title={tr("When you clip")} sub={tr("By hour of day")}>
             <Columns data={hours} unit="clip" axisEvery={6} />
           </Chart>
         </div>
@@ -127,7 +128,8 @@ function Chart({ title, sub, wide, children }: { title: string; sub?: string; wi
   );
 }
 
-const plural = (n: number, unit: string) => `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}`;
+// shortcut: every chart counts clips, so `unit` is ignored; give it its own strings if another unit appears.
+const plural = (n: number, _unit: string) => (n === 1 ? tr("1 clip") : tr("{n} clips", { n: n.toLocaleString(lang()) }));
 
 /** Single-series columns. The whole column slot is the hover target; only the peak is labeled. */
 function Columns({ data, unit, axisEvery }: { data: { key: number; value: number; label: string; axis: string }[]; unit: string; axisEvery: number }) {
@@ -205,6 +207,6 @@ function SrTable({ rows, unit }: { rows: [string, number][]; unit: string }) {
 }
 
 function hourLabel(h: number, long: boolean): string {
-  const t = new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: "numeric" });
-  return long ? `${t} – ${new Date(2000, 0, 1, h + 1).toLocaleTimeString([], { hour: "numeric" })}` : t;
+  const t = new Date(2000, 0, 1, h).toLocaleTimeString(lang(), { hour: "numeric" });
+  return long ? `${t} – ${new Date(2000, 0, 1, h + 1).toLocaleTimeString(lang(), { hour: "numeric" })}` : t;
 }

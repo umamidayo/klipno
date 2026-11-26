@@ -6,6 +6,7 @@ import { Icon } from "../components/Icon";
 import { VolumeControl } from "../components/VolumeControl";
 import type { ToastApi } from "../components/Toasts";
 import { useConfirm } from "../components/Confirm";
+import { lang, t } from "../lib/i18n";
 
 interface Props {
   /** Metadata the library already has: shows the thumbnail instantly and skips a re-probe. */
@@ -113,15 +114,15 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
       onRenamed({ ...clip, path, name: path.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, "") });
     } catch (e) {
       setName(clip.name);
-      toasts.push({ kind: "error", title: "Rename failed", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Rename failed"), body: errText(e) });
     }
   };
 
   const doDelete = async () => {
     const ok = await confirm({
-      title: "Delete this clip?",
-      body: `"${clip.name}" will be moved to the Recycle Bin.`,
-      confirmLabel: "Delete",
+      title: t("Delete this clip?"),
+      body: t("\"{name}\" will be moved to the Recycle Bin.", { name: clip.name }),
+      confirmLabel: t("Delete"),
       danger: true,
     });
     if (!ok) return;
@@ -131,10 +132,10 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
       videoRef.current?.removeAttribute("src");
       videoRef.current?.load();
       await api.deleteClips([clip.path]);
-      toasts.push({ kind: "info", title: "Moved to Recycle Bin", body: clip.name });
+      toasts.push({ kind: "info", title: t("Moved to Recycle Bin"), body: clip.name });
       onDeleted();
     } catch (e) {
-      toasts.push({ kind: "error", title: "Delete failed", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Delete failed"), body: errText(e) });
     }
   };
 
@@ -148,7 +149,7 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
       }}
     >
       {onPrev && !fullscreen && (
-        <button className="lb-nav prev" onClick={onPrev} title="Previous clip (Page Up)">
+        <button className="lb-nav prev" onClick={onPrev} title={t("Previous clip (Page Up)")}>
           <Icon name="back" size={22} />
         </button>
       )}
@@ -171,32 +172,32 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
                   }}
                 />
               ) : (
-                <button className="card-title big" onClick={() => setRenaming(true)} title={`${clip.name} (click to rename)`}>
+                <button className="card-title big" onClick={() => setRenaming(true)} title={t("{name} (click to rename)", { name: clip.name })}>
                   <span>{clipTitle(clip)}</span>
                   <Icon name="edit" size={14} />
                 </button>
               )}
               <span className="muted">
                 {clip.folder && clip.folder !== clipTitle(clip) && <>{clip.folder} · </>}
-                {new Date(clip.modified).toLocaleString()}
+                {new Date(clip.modified).toLocaleString(lang())}
                 {info && <> · {info.width}×{info.height} · {Math.round(info.fps)} fps · {fmtSize(clip.size)}</>}
               </span>
             </div>
             <div className="spacer" />
             <button
               className={`icon-btn fav-icon ${clip.favorite ? "is-fav" : ""}`}
-              title={clip.favorite ? "Remove from favorites" : "Add to favorites"}
+              title={clip.favorite ? t("Remove from favorites") : t("Add to favorites")}
               aria-pressed={clip.favorite}
-              onClick={() => api.setFavorite(clip.path, !clip.favorite).then(onChanged, (e) => toasts.push({ kind: "error", title: "Couldn't update favorites", body: errText(e) }))}
+              onClick={() => api.setFavorite(clip.path, !clip.favorite).then(onChanged, (e) => toasts.push({ kind: "error", title: t("Couldn't update favorites"), body: errText(e) }))}
             >
               <Icon name="star" />
             </button>
-            <button className="icon-btn" title="Show in folder" onClick={() => api.showInFolder(clip.path)}><Icon name="folder" /></button>
-            <button className="icon-btn" title="Delete" onClick={doDelete}><Icon name="trash" /></button>
-            <button className="btn primary small" onClick={onEdit} title="Edit (E)">
-              <Icon name="scissors" /> Edit
+            <button className="icon-btn" title={t("Show in folder")} onClick={() => api.showInFolder(clip.path)}><Icon name="folder" /></button>
+            <button className="icon-btn" title={t("Delete")} onClick={doDelete}><Icon name="trash" /></button>
+            <button className="btn primary small" onClick={onEdit} title={t("Edit (E)")}>
+              <Icon name="scissors" /> {t("Edit")}
             </button>
-            <button className="icon-btn" onClick={onClose} title="Close (Esc)"><Icon name="x" size={18} /></button>
+            <button className="icon-btn" onClick={onClose} title={t("Close (Esc)")}><Icon name="x" size={18} /></button>
           </div>
         )}
 
@@ -223,14 +224,14 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
             }}
           />
           {!playing && duration > 0 && (
-            <button className="big-play" onClick={togglePlay} aria-label="Play">
+            <button className="big-play" onClick={togglePlay} aria-label={t("Play")}>
               <Icon name="play" size={30} />
             </button>
           )}
           <div className="player-controls">
             <SeekBar time={time} duration={duration} onSeek={seek} />
             <div className="player-row">
-              <button className="icon-btn" onClick={togglePlay} title="Play / pause (Space)">
+              <button className="icon-btn" onClick={togglePlay} title={t("Play / pause (Space)")}>
                 <Icon name={playing ? "pause" : "play"} size={18} />
               </button>
               <VolumeControl />
@@ -238,7 +239,7 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
                 {fmtTime(time)} <span className="muted">/ {fmtTime(duration)}</span>
               </span>
               <div className="spacer" />
-              <button className="icon-btn" onClick={toggleFullscreen} title="Fullscreen (F)">
+              <button className="icon-btn" onClick={toggleFullscreen} title={t("Fullscreen (F)")}>
                 <Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} size={18} />
               </button>
             </div>
@@ -247,7 +248,7 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
       </div>
 
       {onNext && !fullscreen && (
-        <button className="lb-nav next" onClick={onNext} title="Next clip (Page Down)">
+        <button className="lb-nav next" onClick={onNext} title={t("Next clip (Page Down)")}>
           <Icon name="back" size={22} />
         </button>
       )}

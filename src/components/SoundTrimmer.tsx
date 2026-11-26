@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, errText, fileUrl, fmtTime } from "../lib/api";
 import { Icon } from "./Icon";
+import { t as tr, tx } from "../lib/i18n";
 
 /** Must match `sounds::MAX_SECS` in the backend. */
 export const MAX_SOUND_SECS = 10;
@@ -167,20 +168,20 @@ export function SoundTrimmer({ path, volume, onCancel, onAdd }: Props) {
         <audio ref={audio} src={fileUrl(path)} preload="auto" onPlay={() => setPlayhead(audio.current?.currentTime ?? 0)} />
         <div className="trimmer-head">
           <div>
-            <h2 id="trim-title">Choose the part to use</h2>
+            <h2 id="trim-title">{tr("Choose the part to use")}</h2>
             <p className="muted small">{name}{duration > 0 && ` · ${fmtTime(duration)}`}</p>
           </div>
-          <button className="icon-btn" onClick={onCancel} aria-label="Close"><Icon name="x" size={18} /></button>
+          <button className="icon-btn" onClick={onCancel} aria-label={tr("Close")}><Icon name="x" size={18} /></button>
         </div>
 
         {error ? (
           <div className="trim-error"><Icon name="alert" /> {error}</div>
         ) : !peaks ? (
-          <div className="trim-loading"><span className="spinner" /> Reading the sound…</div>
+          <div className="trim-loading"><span className="spinner" /> {tr("Reading the sound…")}</div>
         ) : (
           <>
             {duration > viewLen && (
-              <div className="wave-overview" onPointerDown={jump} onPointerMove={jump} title="Click or drag to jump to any part">
+              <div className="wave-overview" onPointerDown={jump} onPointerMove={jump} title={tr("Click or drag to jump to any part")}>
                 <Wave peaks={peaks.peaks} from={0} to={duration} norm={norm} sel={sel} />
                 <div className="ov-view" style={{ left: op(viewStart), width: op(viewLen) }} />
               </div>
@@ -208,9 +209,9 @@ export function SoundTrimmer({ path, volume, onCancel, onAdd }: Props) {
               <Wave peaks={peaks.peaks} from={viewStart} to={viewStart + viewLen} norm={norm} sel={sel} />
               <div className="trim-dim" style={{ left: 0, width: vp(sel.start) }} />
               <div className="trim-dim" style={{ left: vp(sel.end), right: 0 }} />
-              <div className="trim-window sound" style={{ left: vp(sel.start), width: `${(len / viewLen) * 100}%` }} onPointerDown={(e) => begin(e, "move")} title="Drag to move">
-                <div className="trim-handle left" onPointerDown={(e) => begin(e, "start")} title="Drag to set the start"><span /></div>
-                <div className="trim-handle right" onPointerDown={(e) => begin(e, "end")} title="Drag to set the end"><span /></div>
+              <div className="trim-window sound" style={{ left: vp(sel.start), width: `${(len / viewLen) * 100}%` }} onPointerDown={(e) => begin(e, "move")} title={tr("Drag to move")}>
+                <div className="trim-handle left" onPointerDown={(e) => begin(e, "start")} title={tr("Drag to set the start")}><span /></div>
+                <div className="trim-handle right" onPointerDown={(e) => begin(e, "end")} title={tr("Drag to set the end")}><span /></div>
               </div>
               {hover !== null && <div className="hoverline" style={{ left: vp(hover) }}><span>{fmtTime(hover, true)}</span></div>}
               {playhead !== null && <div className="playhead" style={{ left: vp(playhead) }} />}
@@ -218,30 +219,30 @@ export function SoundTrimmer({ path, volume, onCancel, onAdd }: Props) {
             </div>
 
             <div className="trim-info">
-              <span>Start <strong>{fmtTime(sel.start, true)}</strong></span>
-              <span>End <strong>{fmtTime(sel.end, true)}</strong></span>
-              <span>Length <strong>{len.toFixed(1)} s</strong></span>
+              <span>{tr("Start")} <strong>{fmtTime(sel.start, true)}</strong></span>
+              <span>{tr("End")} <strong>{fmtTime(sel.end, true)}</strong></span>
+              <span>{tr("Length")} <strong>{len.toFixed(1)} s</strong></span>
               <div className="spacer" />
-              <div className="seg" role="group" aria-label="Length">
+              <div className="seg" role="group" aria-label={tr("Length")}>
                 {LENGTHS.filter((l) => l <= Math.min(MAX_SOUND_SECS, duration) + 1e-6).map((l) => (
                   <button key={l} className={Math.abs(len - l) < 0.05 ? "on" : ""} onClick={() => setSelection(sel.start, l)}>{l}s</button>
                 ))}
               </div>
             </div>
             <p className="trim-hint muted small">
-              Drag the yellow edges to trim · drag the middle to move · click outside to listen from there · <kbd>←</kbd><kbd>→</kbd> nudge
+              {tx("Drag the yellow edges to trim · drag the middle to move · click outside to listen from there · {keys} nudge", { keys: <><kbd>←</kbd><kbd>→</kbd></> })}
             </p>
           </>
         )}
 
         <div className="modal-actions">
           <button className="btn" onClick={toggle} disabled={!peaks}>
-            <Icon name={playing ? "pause" : "play"} /> {playing ? "Stop" : "Play selection"} <kbd>Space</kbd>
+            <Icon name={playing ? "pause" : "play"} /> {playing ? tr("Stop") : tr("Play selection")} <kbd>{tr("Space")}</kbd>
           </button>
           <div className="spacer" />
-          <button className="btn ghost" onClick={onCancel}>Cancel</button>
+          <button className="btn ghost" onClick={onCancel}>{tr("Cancel")}</button>
           <button className="btn primary" disabled={!peaks} onClick={() => { stop(); onAdd(sel.start, len); }}>
-            <Icon name="plus" /> Add sound
+            <Icon name="plus" /> {tr("Add sound")}
           </button>
         </div>
       </div>

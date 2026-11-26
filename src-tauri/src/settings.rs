@@ -86,6 +86,8 @@ pub struct Settings {
     pub last_seen_version: String,
     /// Folders whose music and sounds show in the editor's Sounds library.
     pub sound_folders: Vec<PathBuf>,
+    /// UI language code ("en", "es", "ja", "ko", "th"); "" = follow Windows. Applied by the UI.
+    pub language: String,
 }
 
 /// A user-made theme: a name and colour tokens (see `src/lib/theme.ts`).
@@ -151,6 +153,7 @@ impl Default for Settings {
             onboarded: false,
             last_seen_version: String::new(),
             sound_folders: Vec::new(),
+            language: String::new(),
         }
     }
 }

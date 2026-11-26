@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "./Icon";
+import { t } from "../lib/i18n";
 
 /** Minimize / maximize-restore / close, styled like Windows 11 caption buttons. */
 export function WindowControls() {
@@ -15,13 +16,13 @@ export function WindowControls() {
 
   return (
     <div className="win-controls">
-      <button className="win-btn" onClick={() => win.minimize()} aria-label="Minimize" title="Minimize">
+      <button className="win-btn" onClick={() => win.minimize()} aria-label={t("Minimize")} title={t("Minimize")}>
         <Icon name="winMin" size={14} />
       </button>
-      <button className="win-btn" onClick={() => win.toggleMaximize()} aria-label={maximized ? "Restore down" : "Maximize"} title={maximized ? "Restore down" : "Maximize"}>
+      <button className="win-btn" onClick={() => win.toggleMaximize()} aria-label={maximized ? t("Restore down") : t("Maximize")} title={maximized ? t("Restore down") : t("Maximize")}>
         <Icon name={maximized ? "winRestore" : "winMax"} size={12} />
       </button>
-      <button className="win-btn close" onClick={() => win.close()} aria-label="Close" title="Close">
+      <button className="win-btn close" onClick={() => win.close()} aria-label={t("Close")} title={t("Close")}>
         <Icon name="x" size={15} />
       </button>
     </div>

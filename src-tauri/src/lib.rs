@@ -151,12 +151,14 @@ fn emit_status(app: &AppHandle) {
 struct OverlayMsg {
     /// "recording" | "saved" | "error"
     kind: String,
+    /// English templates with `{name}` placeholders; the overlay translates and fills them from `vars`.
     title: String,
     body: String,
+    vars: std::collections::HashMap<String, String>,
 }
 
 /// Shows the on-screen notification for a few seconds on `monitor` (default: the foreground one).
-fn overlay(app: &AppHandle, kind: &str, title: String, body: String, monitor: Option<isize>) {
+fn overlay(app: &AppHandle, kind: &str, title: &str, body: &str, vars: &[(&str, String)], monitor: Option<isize>) {
     let st = state(app);
     if !st.settings.lock().unwrap().show_overlay {
         return;
@@ -164,7 +166,7 @@ fn overlay(app: &AppHandle, kind: &str, title: String, body: String, monitor: Op
     let Some(w) = app.get_webview_window("overlay") else { return };
     let Ok(hwnd) = w.hwnd() else { return };
     let hwnd = hwnd.0 as isize;
-    let _ = app.emit_to("overlay", "overlay", OverlayMsg { kind: kind.into(), title, body });
+    let _ = app.emit_to("overlay", "overlay", OverlayMsg { kind: kind.into(), title: title.into(), body: body.into(), vars: vars.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() });
     winutil::show_overlay(hwnd, monitor);
     if !winutil::excluded_from_capture(hwnd) {
         klog!("[overlay] notification is visible to screen capture");
@@ -350,8 +352,9 @@ fn director_tick(app: &AppHandle) {
                                 overlay(
                                     app,
                                     "recording",
-                                    format!("Recording {}", t.label),
-                                    format!("Press {} to save the last {}s", hotkey_label(app), settings.replay_seconds),
+                                    "Recording {label}",
+                                    "Press {key} to save the last {secs}s",
+                                    &[("label", t.label.clone()), ("key", hotkey_label(app)), ("secs", settings.replay_seconds.to_string())],
                                     t.hmonitor,
                                 );
                             }
@@ -407,7 +410,7 @@ fn save_worker(app: &AppHandle) -> &'static std::sync::mpsc::Sender<SaveJob> {
                         }
                         Err(e) => {
                             klog!("[clip] failed: {e}");
-                            overlay(&app, "error", "Couldn't save clip".into(), e.clone(), None);
+                            overlay(&app, "error", "Couldn't save clip", &e, &[], None);
                             let _ = app.emit("clip-error", ClipDone { id: job.id, path: None, error: Some(e), hidden_secs: 0.0 });
                         }
                     }
@@ -495,7 +498,7 @@ fn trigger_save(app: &AppHandle) {
                 "off" => "Recording is off. Turn it on from Klipno's top bar.",
                 _ => "The replay buffer isn't running.",
             };
-            overlay(&app, "error", "Not recording".into(), body.into(), None);
+            overlay(&app, "error", "Not recording", body, &[], None);
             let _ = app.emit("clip-error", ClipDone { id: 0, path: None, error: Some(body.into()), hidden_secs: 0.0 });
             return;
         }
@@ -505,7 +508,7 @@ fn trigger_save(app: &AppHandle) {
         let secs = rec.buffered_secs(&settings).round() as u32;
         let label = target.as_ref().map(|t| t.label.clone()).unwrap_or_else(|| "Desktop".into());
         let in_game = target.as_ref().and_then(|t| t.pid).is_some_and(|pid| winutil::foreground_pid() == Some(pid));
-        overlay(&app, "saved", "Clip saved".into(), format!("{label} · last {secs}s"), if in_game { monitor } else { None });
+        overlay(&app, "saved", "Clip saved", "{label} · last {secs}s", &[("label", label.clone()), ("secs", secs.to_string())], if in_game { monitor } else { None });
         static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
         let _ = app.emit("clip-started", ClipStarted { id, label: label.clone(), secs });
@@ -515,7 +518,7 @@ fn trigger_save(app: &AppHandle) {
         let snapshot = match snapshot {
             Ok(s) => s,
             Err(e) => {
-                overlay(&app, "error", "Couldn't save clip".into(), e.to_string(), None);
+                overlay(&app, "error", "Couldn't save clip", &e.to_string(), &[], None);
                 let _ = app.emit("clip-error", ClipDone { id, path: None, error: Some(e.to_string()), hidden_secs: 0.0 });
                 return;
             }
@@ -1432,7 +1435,7 @@ async fn list_outputs() -> Vec<String> {
 /// Lets Settings preview the on-screen notification.
 #[tauri::command]
 fn test_overlay(app: AppHandle) {
-    overlay(&app, "recording", "Recording Example Game".into(), format!("Press {} to save a clip", hotkey_label(&app)), None);
+    overlay(&app, "recording", "Recording {label}", "Press {key} to save a clip", &[("label", "Example Game".into()), ("key", hotkey_label(&app))], None);
 }
 
 // ---------------------------------------------------------------- app
@@ -1453,16 +1456,39 @@ fn set_mode_from_tray(app: &AppHandle, mode: &str) {
     std::thread::spawn(move || director_tick(&app));
 }
 
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let save = MenuItem::with_id(app, "save", "Save clip", true, None::<&str>)?;
-    let games = MenuItem::with_id(app, "mode_games", "Record games automatically", true, None::<&str>)?;
-    let desktop = MenuItem::with_id(app, "mode_desktop", "Record desktop", true, None::<&str>)?;
-    let off = MenuItem::with_id(app, "mode_off", "Stop recording", true, None::<&str>)?;
-    let open = MenuItem::with_id(app, "open", "Open Klipno", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+/// Tray labels in order: save, games, desktop, off, open, quit.
+fn tray_labels(lang: &str) -> [&'static str; 6] {
+    match lang {
+        "es" => ["Guardar clip", "Grabar juegos automáticamente", "Grabar escritorio", "Detener grabación", "Abrir Klipno", "Salir"],
+        "ja" => ["クリップを保存", "ゲームを自動で録画", "デスクトップを録画", "録画を停止", "Klipno を開く", "終了"],
+        "ko" => ["클립 저장", "게임 자동 녹화", "데스크톱 녹화", "녹화 중지", "Klipno 열기", "종료"],
+        "th" => ["บันทึกคลิป", "บันทึกเกมอัตโนมัติ", "บันทึกเดสก์ท็อป", "หยุดบันทึก", "เปิด Klipno", "ออก"],
+        _ => ["Save clip", "Record games automatically", "Record desktop", "Stop recording", "Open Klipno", "Quit"],
+    }
+}
+
+fn tray_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let [save, games, desktop, off, open, quit] = tray_labels(lang);
+    let save = MenuItem::with_id(app, "save", save, true, None::<&str>)?;
+    let games = MenuItem::with_id(app, "mode_games", games, true, None::<&str>)?;
+    let desktop = MenuItem::with_id(app, "mode_desktop", desktop, true, None::<&str>)?;
+    let off = MenuItem::with_id(app, "mode_off", off, true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&save, &sep, &games, &desktop, &off, &sep2, &open, &quit])?;
+    Menu::with_items(app, &[&save, &sep, &games, &desktop, &off, &sep2, &open, &quit])
+}
+
+/// The UI resolves the language (including "follow Windows") and tells the tray.
+#[tauri::command]
+fn set_tray_language(app: AppHandle, lang: String) -> Result<(), String> {
+    let tray = app.tray_by_id("main").ok_or("no tray")?;
+    tray.set_menu(Some(tray_menu(&app, &lang).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = tray_menu(app, "en")?;
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().cloned().expect("app icon"))
         .tooltip("Klipno")
@@ -1637,6 +1663,7 @@ pub fn run() {
             update_game,
             remove_game,
             test_overlay,
+            set_tray_language,
             mic_test_start,
             mic_test_update,
         mic_test_binds,

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { t } from "../lib/i18n";
 
 export interface ConfirmOptions {
   title: string;
@@ -61,9 +62,9 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
               {current.body && <p className="muted">{current.body}</p>}
             </div>
             <div className="modal-actions">
-              <button className="btn ghost" onClick={() => close(false)}>{current.cancelLabel ?? "Cancel"}</button>
+              <button className="btn ghost" onClick={() => close(false)}>{current.cancelLabel ?? t("Cancel")}</button>
               <button ref={okRef} className={`btn ${current.danger ? "danger" : "primary"}`} onClick={() => close(true)}>
-                {current.confirmLabel ?? "OK"}
+                {current.confirmLabel ?? t("OK")}
               </button>
             </div>
           </div>

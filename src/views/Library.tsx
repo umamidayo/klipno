@@ -5,6 +5,7 @@ import Player from "./Player";
 import { useConfirm } from "../components/Confirm";
 import { ImportClips } from "../components/ImportClips";
 import type { ToastApi } from "../components/Toasts";
+import { lang, t, tx } from "../lib/i18n";
 
 interface Props {
   version: number;
@@ -77,7 +78,7 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    api.listClips().then(setClips).catch((e) => toasts.push({ kind: "error", title: "Couldn't list clips", body: errText(e) }));
+    api.listClips().then(setClips).catch((e) => toasts.push({ kind: "error", title: t("Couldn't list clips"), body: errText(e) }));
   }, [version, reload, toasts]);
 
   const folders = useMemo(() => {
@@ -154,19 +155,19 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
   const deleteSelected = useCallback(async () => {
     const paths = [...selected];
     const ok = await confirm({
-      title: `Delete ${paths.length} clip${paths.length === 1 ? "" : "s"}?`,
-      body: "They'll be moved to the Recycle Bin.",
-      confirmLabel: "Delete",
+      title: paths.length === 1 ? t("Delete 1 clip?") : t("Delete {n} clips?", { n: paths.length }),
+      body: t("They'll be moved to the Recycle Bin."),
+      confirmLabel: t("Delete"),
       danger: true,
     });
     if (!ok) return;
     try {
       await api.deleteClips(paths);
-      toasts.push({ kind: "info", title: `Moved ${paths.length} clip${paths.length === 1 ? "" : "s"} to Recycle Bin` });
+      toasts.push({ kind: "info", title: paths.length === 1 ? t("Moved 1 clip to Recycle Bin") : t("Moved {n} clips to Recycle Bin", { n: paths.length }) });
       clear();
       setReload((r) => r + 1);
     } catch (e) {
-      toasts.push({ kind: "error", title: "Delete failed", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Delete failed"), body: errText(e) });
     }
   }, [selected, toasts, clear, confirm]);
 
@@ -194,9 +195,9 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
       {importing && <ImportClips onClose={() => setImporting(false)} toasts={toasts} />}
       <div className="lib-head">
         <div>
-          <h1>Library</h1>
+          <h1>{t("Library")}</h1>
           <p className="muted">
-            {clips ? `${clips.length} clip${clips.length === 1 ? "" : "s"} · ${fmtSize(totalSize)}` : "Loading…"}
+            {clips ? `${clips.length === 1 ? t("1 clip") : t("{n} clips", { n: clips.length })} · ${fmtSize(totalSize)}` : t("Loading…")}
           </p>
         </div>
         <div className="spacer" />
@@ -204,69 +205,69 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
           <Icon name="search" />
           <input
             ref={searchRef}
-            placeholder="Search clips or games"
-            title="Search (Ctrl+F)"
+            placeholder={t("Search clips or games")}
+            title={t("Search (Ctrl+F)")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && (query ? setQuery("") : e.currentTarget.blur())}
           />
           {query && (
-            <button className="icon-btn" aria-label="Clear search" onClick={() => setQuery("")}>
+            <button className="icon-btn" aria-label={t("Clear search")} onClick={() => setQuery("")}>
               <Icon name="x" size={14} />
             </button>
           )}
         </label>
         <button className="btn ghost" onClick={selecting ? clear : selectAll} disabled={!visible.length}>
-          <Icon name={selecting ? "x" : "checked"} /> {selecting ? "Cancel" : "Select"}
+          <Icon name={selecting ? "x" : "checked"} /> {selecting ? t("Cancel") : t("Select")}
         </button>
-        <button className="btn ghost" onClick={() => setImporting(true)} title="Bring in clips from Medal, OBS, NVIDIA or any folder">
-          <Icon name="download" /> Import
+        <button className="btn ghost" onClick={() => setImporting(true)} title={t("Bring in clips from Medal, OBS, NVIDIA or any folder")}>
+          <Icon name="download" /> {t("Import")}
         </button>
         <button className="btn ghost" onClick={() => api.openClipsFolder()}>
-          <Icon name="folder" /> Open folder
+          <Icon name="folder" /> {t("Open folder")}
         </button>
       </div>
 
       {clips && clips.length > 0 && (
         <div className="filter-bar">
           <select value={filters.game} onChange={(e) => setFilter("game", e.target.value)} className={filters.game !== "*" ? "active" : ""}>
-            <option value="*">All games</option>
+            <option value="*">{t("All games")}</option>
             {folders.map(([f, n]) => (
-              <option key={f} value={f}>{(f || "Unsorted") + ` (${n})`}</option>
+              <option key={f} value={f}>{(f || t("Unsorted")) + ` (${n})`}</option>
             ))}
           </select>
           <select value={filters.date} onChange={(e) => setFilter("date", e.target.value as Filters["date"])} className={filters.date !== "any" ? "active" : ""}>
-            <option value="any">Any date</option>
-            <option value="today">Today</option>
-            <option value="week">Past 7 days</option>
-            <option value="month">Past 30 days</option>
+            <option value="any">{t("Any date")}</option>
+            <option value="today">{t("Today")}</option>
+            <option value="week">{t("Past 7 days")}</option>
+            <option value="month">{t("Past 30 days")}</option>
           </select>
           <select value={filters.size} onChange={(e) => setFilter("size", e.target.value as Filters["size"])} className={filters.size !== "any" ? "active" : ""}>
-            <option value="any">Any size</option>
-            <option value="small">Under 50 MB</option>
+            <option value="any">{t("Any size")}</option>
+            <option value="small">{t("Under 50 MB")}</option>
             <option value="medium">50 – 200 MB</option>
-            <option value="large">Over 200 MB</option>
+            <option value="large">{t("Over 200 MB")}</option>
           </select>
           <button className={`chip ${filters.fav ? "active" : ""}`} onClick={() => setFilter("fav", !filters.fav)} aria-pressed={filters.fav}>
-            <span className={`fav-icon ${filters.fav ? "is-fav" : ""}`}><Icon name="star" size={14} /></span> Favorites
+            <span className={`fav-icon ${filters.fav ? "is-fav" : ""}`}><Icon name="star" size={14} /></span> {t("Favorites")}
           </button>
           <div className="spacer" />
           {(filtered || query.trim()) && (
             <>
-              <span className="muted small">Showing {visible.length} of {clips.length}</span>
-              <button className="btn ghost small" onClick={() => { setFilters({ ...DEFAULT_FILTERS, sort: filters.sort }); setQuery(""); }}>Clear</button>
+              <span className="muted small">{t("Showing {n} of {total}", { n: visible.length, total: clips.length })}</span>
+              <button className="btn ghost small" onClick={() => { setFilters({ ...DEFAULT_FILTERS, sort: filters.sort }); setQuery(""); }}>{t("Clear")}</button>
             </>
           )}
           <select value={filters.sort} onChange={(e) => setFilter("sort", e.target.value as Sort)}>
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
-            <option value="largest">Largest first</option>
-            <option value="smallest">Smallest first</option>
-            <option value="name">Name (A–Z)</option>
+            <option value="newest">{t("Newest first")}</option>
+            <option value="oldest">{t("Oldest first")}</option>
+            <option value="largest">{t("Largest first")}</option>
+            <option value="smallest">{t("Smallest first")}</option>
+            <option value="name">{t("Name (A–Z)")}</option>
           </select>
-          <div className="seg" role="group" aria-label="Card size">
+          <div className="seg" role="group" aria-label={t("Card size")}>
             {(["s", "m", "l"] as const).map((d) => (
-              <button key={d} className={density === d ? "on" : ""} onClick={() => setDensity(d)} title={{ s: "Small cards", m: "Medium cards", l: "Large cards" }[d]}>
+              <button key={d} className={density === d ? "on" : ""} onClick={() => setDensity(d)} title={t({ s: "Small cards", m: "Medium cards", l: "Large cards" }[d])}>
                 {d.toUpperCase()}
               </button>
             ))}
@@ -279,9 +280,9 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
       ) : clips && visible.length === 0 ? (
         <div className="no-results">
           <Icon name="search" size={32} />
-          <h2>No clips match</h2>
-          <p className="muted">{query.trim() ? `Nothing named or tagged “${query.trim()}”` : "Nothing matches these filters"}.</p>
-          <button className="btn ghost" onClick={() => { setQuery(""); setFilters({ ...DEFAULT_FILTERS, sort: filters.sort }); }}>Clear search and filters</button>
+          <h2>{t("No clips match")}</h2>
+          <p className="muted">{query.trim() ? t("Nothing named or tagged “{query}”.", { query: query.trim() }) : t("Nothing matches these filters.")}</p>
+          <button className="btn ghost" onClick={() => { setQuery(""); setFilters({ ...DEFAULT_FILTERS, sort: filters.sort }); }}>{t("Clear search and filters")}</button>
         </div>
       ) : (
         (filters.sort === "newest" || filters.sort === "oldest"
@@ -293,7 +294,7 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
               <h2 className="day-head">
                 {g.label}
                 <span className="muted">
-                  {g.clips.length} clip{g.clips.length === 1 ? "" : "s"} · {fmtSize(g.clips.reduce((n, c) => n + c.size, 0))}
+                  {g.clips.length === 1 ? t("1 clip") : t("{n} clips", { n: g.clips.length })} · {fmtSize(g.clips.reduce((n, c) => n + c.size, 0))}
                 </span>
               </h2>
             )}
@@ -340,21 +341,21 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
       })()}
 
       <div className={`bulkbar ${selecting ? "show" : ""}`}>
-        <strong>{selected.size} selected</strong>
+        <strong>{t("{n} selected", { n: selected.size })}</strong>
         <span className="muted">{fmtSize(selectedSize)}</span>
         <div className="spacer" />
-        <button className="btn ghost small" onClick={selectAll}>Select all ({visible.length})</button>
-        <button className="btn ghost small" onClick={clear}>Clear</button>
+        <button className="btn ghost small" onClick={selectAll}>{t("Select all ({n})", { n: visible.length })}</button>
+        <button className="btn ghost small" onClick={clear}>{t("Clear")}</button>
         <button
           className="btn small"
           disabled={selected.size < 2}
-          title={selected.size < 2 ? "Select at least two clips" : "Edit the selected clips into a montage with music"}
+          title={selected.size < 2 ? t("Select at least two clips") : t("Edit the selected clips into a montage with music")}
           onClick={() => onMontage(visible.filter((c) => selected.has(c.path)).sort((a, b) => a.modified - b.modified).map((c) => c.path))}
         >
-          <Icon name="wand" /> Auto-edit
+          <Icon name="wand" /> {t("Auto-edit")}
         </button>
         <button className="btn danger-outline small" onClick={deleteSelected}>
-          <Icon name="trash" /> Delete
+          <Icon name="trash" /> {t("Delete")}
         </button>
       </div>
     </div>
@@ -368,11 +369,11 @@ function EmptyState({ status }: { status: Status | null }) {
       <div className="empty-art">
         <Icon name="clip" size={40} />
       </div>
-      <h2>No clips yet</h2>
+      <h2>{t("No clips yet")}</h2>
       <p className="muted">
-        {status?.mode === "games" && <>Launch a game — Klipno starts recording automatically. Press <kbd>{hk}</kbd> to save the last {status.replaySeconds} seconds.</>}
-        {status?.mode === "desktop" && <>Klipno is recording your desktop. Press <kbd>{hk}</kbd> to save the last {status.replaySeconds} seconds.</>}
-        {status?.mode === "off" && "Recording is off. Pick Games or Desktop from the menu at the top to start."}
+        {status?.mode === "games" && tx("Launch a game — Klipno starts recording automatically. Press {key} to save the last {n} seconds.", { key: <kbd>{hk}</kbd>, n: status.replaySeconds })}
+        {status?.mode === "desktop" && tx("Klipno is recording your desktop. Press {key} to save the last {n} seconds.", { key: <kbd>{hk}</kbd>, n: status.replaySeconds })}
+        {status?.mode === "off" && t("Recording is off. Pick Games or Desktop from the menu at the top to start.")}
       </p>
     </div>
   );
@@ -436,7 +437,7 @@ function ClipCard({ clip, selected, preview, onClick, onToggle, onEdit, onChange
         onChanged();
       } catch (e) {
         setName(clip.name);
-        toasts.push({ kind: "error", title: "Rename failed", body: errText(e) });
+        toasts.push({ kind: "error", title: t("Rename failed"), body: errText(e) });
       }
     }
   };
@@ -446,18 +447,18 @@ function ClipCard({ clip, selected, preview, onClick, onToggle, onEdit, onChange
     // The hover preview plays the file; Windows won't move a file to the Recycle Bin while it's open.
     setHover(false);
     const ok = await confirm({
-      title: "Delete this clip?",
-      body: `"${clip.name}" will be moved to the Recycle Bin.`,
-      confirmLabel: "Delete",
+      title: t("Delete this clip?"),
+      body: t("\"{name}\" will be moved to the Recycle Bin.", { name: clip.name }),
+      confirmLabel: t("Delete"),
       danger: true,
     });
     if (!ok) return;
     try {
       await api.deleteClips([clip.path]);
-      toasts.push({ kind: "info", title: "Moved to Recycle Bin", body: clip.name });
+      toasts.push({ kind: "info", title: t("Moved to Recycle Bin"), body: clip.name });
       onChanged();
     } catch (e) {
-      toasts.push({ kind: "error", title: "Delete failed", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Delete failed"), body: errText(e) });
     }
   };
 
@@ -471,34 +472,34 @@ function ClipCard({ clip, selected, preview, onClick, onToggle, onEdit, onChange
 
   const toggleFavorite = () => {
     setMenu(false);
-    api.setFavorite(clip.path, !clip.favorite).then(onChanged, (e) => toasts.push({ kind: "error", title: "Couldn't update favorites", body: errText(e) }));
+    api.setFavorite(clip.path, !clip.favorite).then(onChanged, (e) => toasts.push({ kind: "error", title: t("Couldn't update favorites"), body: errText(e) }));
   };
 
   const items = (
     <>
       <button className="menu-item" onClick={toggleFavorite}>
-        <Icon name="star" /> <span>{clip.favorite ? "Remove from favorites" : "Add to favorites"}</span>
+        <Icon name="star" /> <span>{clip.favorite ? t("Remove from favorites") : t("Add to favorites")}</span>
       </button>
       <button className="menu-item" onClick={() => { setMenu(false); onEdit(); }}>
-        <Icon name="scissors" /> <span>Edit</span>
+        <Icon name="scissors" /> <span>{t("Edit")}</span>
       </button>
       <button className="menu-item" onClick={() => { setMenu(false); setRenaming(true); }}>
-        <Icon name="edit" /> <span>Rename</span>
+        <Icon name="edit" /> <span>{t("Rename")}</span>
       </button>
       <button className="menu-item" onClick={() => { setMenu(false); api.showInFolder(clip.path); }}>
-        <Icon name="folder" /> <span>Show in folder</span>
+        <Icon name="folder" /> <span>{t("Show in folder")}</span>
       </button>
       <div className="menu-sep" />
       <button className="menu-item danger" onClick={doDelete}>
-        <Icon name="trash" /> <span>Delete</span>
+        <Icon name="trash" /> <span>{t("Delete")}</span>
       </button>
     </>
   );
 
-  const time = new Date(clip.modified).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const time = new Date(clip.modified).toLocaleTimeString(lang(), { hour: "numeric", minute: "2-digit" });
   return (
     <div className={`card ${selected ? "selected" : ""} ${menu ? "menu-open" : ""}`} ref={ref} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onContextMenu={onContextMenu}>
-      <button className="thumb" onClick={onClick} title="Play">
+      <button className="thumb" onClick={onClick} title={t("Play")}>
         {meta?.thumb ? <img src={fileUrl(meta.thumb)} alt="" draggable={false} /> : <div className="thumb-skeleton" />}
         {hover && preview && !selected && <video src={fileUrl(clip.path)} muted autoPlay loop playsInline />}
         {meta && <span className="duration">{fmtTime(meta.info.duration)}</span>}
@@ -506,7 +507,7 @@ function ClipCard({ clip, selected, preview, onClick, onToggle, onEdit, onChange
       </button>
       <button
         className={`fav-btn ${clip.favorite ? "is-fav" : ""}`}
-        title={clip.favorite ? "Remove from favorites" : "Add to favorites"}
+        title={clip.favorite ? t("Remove from favorites") : t("Add to favorites")}
         aria-pressed={clip.favorite}
         onClick={(e) => {
           e.stopPropagation();
@@ -515,7 +516,7 @@ function ClipCard({ clip, selected, preview, onClick, onToggle, onEdit, onChange
       >
         <Icon name="star" size={16} />
       </button>
-      <span className="select-box" role="checkbox" aria-checked={selected} title="Select" onClick={(e) => { e.stopPropagation(); onToggle(e); }}>
+      <span className="select-box" role="checkbox" aria-checked={selected} title={t("Select")} onClick={(e) => { e.stopPropagation(); onToggle(e); }}>
         <Icon name={selected ? "checked" : "checkbox"} size={18} />
       </span>
       <div className="card-body">
@@ -536,13 +537,13 @@ function ClipCard({ clip, selected, preview, onClick, onToggle, onEdit, onChange
               }}
             />
           ) : (
-            <button className="card-title" title={`${clip.name} (click to rename)`} onClick={() => setRenaming(true)}>
+            <button className="card-title" title={t("{name} (click to rename)", { name: clip.name })} onClick={() => setRenaming(true)}>
               <span>{clipTitle(clip)}</span>
               <Icon name="edit" size={13} />
             </button>
           )}
           <div className="card-menu" ref={menuRef}>
-            <button className="icon-btn" title="More" aria-label="More actions" onClick={() => setMenu(menu === true ? false : true)}>
+            <button className="icon-btn" title={t("More")} aria-label={t("More actions")} onClick={() => setMenu(menu === true ? false : true)}>
               <Icon name="more" />
             </button>
             {menu === true && <div className="menu compact">{items}</div>}
@@ -578,12 +579,12 @@ function groupByDay(clips: Clip[]): { key: string; label: string; clips: Clip[] 
       const days = Math.round((today.getTime() - d.getTime()) / 86_400_000);
       const label =
         days === 0
-          ? "Today"
+          ? t("Today")
           : days === 1
-            ? "Yesterday"
+            ? t("Yesterday")
             : days < 7
-              ? d.toLocaleDateString([], { weekday: "long" })
-              : d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+              ? d.toLocaleDateString(lang(), { weekday: "long" })
+              : d.toLocaleDateString(lang(), { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
       g = { key, label, clips: [] };
       groups.push(g);
     }

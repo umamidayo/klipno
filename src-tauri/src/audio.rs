@@ -13,7 +13,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -65,11 +65,75 @@ struct Live {
     dead: Arc<AtomicBool>,
     device_ids: Vec<String>,
     last_try: Option<Instant>,
+    /// Mic only: what its stream has been delivering (see `Feed`).
+    feed: Arc<Feed>,
+    /// Reopens in a row because the mic delivered only digital silence (backs off).
+    silent_reopens: u32,
+}
+
+/// When a mic stream last delivered any data, and any non-zero sample. A stream can stay
+/// "healthy" while delivering nothing (Windows stops feeding a shared-mode capture when the
+/// device is reset or grabbed) or exact zeros (privacy block, endpoint muted); neither raises
+/// an error, so without this the clip just has a silent mic.
+struct Feed {
+    epoch: Instant,
+    data_ms: AtomicU64,
+    sound_ms: AtomicU64,
+    /// Loudest sample from the device, and after processing (gate, keybind, volume), since the
+    /// last `take_peaks` (f32 bits; non-negative floats order like their bits).
+    in_peak: AtomicU32,
+    out_peak: AtomicU32,
+}
+
+impl Feed {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { epoch: Instant::now(), data_ms: AtomicU64::new(0), sound_ms: AtomicU64::new(0), in_peak: AtomicU32::new(0), out_peak: AtomicU32::new(0) })
+    }
+
+    fn record_out(&self, samples: &[f32]) {
+        let p = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+        self.out_peak.fetch_max(p.to_bits(), Ordering::Relaxed);
+    }
+
+    /// (device peak, recorded peak) in dBFS since the last call.
+    fn take_peaks(&self) -> (f32, f32) {
+        let db = |bits: u32| crate::micfx::to_db(f32::from_bits(bits));
+        (db(self.in_peak.swap(0, Ordering::Relaxed)), db(self.out_peak.swap(0, Ordering::Relaxed)))
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    fn record(&self, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        let now = self.now_ms();
+        self.data_ms.store(now, Ordering::Relaxed);
+        self.in_peak.fetch_max(samples.iter().fold(0f32, |m, s| m.max(s.abs())).to_bits(), Ordering::Relaxed);
+        if samples.iter().any(|&s| s != 0.0) {
+            self.sound_ms.store(now, Ordering::Relaxed);
+        }
+    }
+
+    /// (ms since any data, ms since any non-zero sample)
+    fn ages(&self) -> (u64, u64) {
+        let now = self.now_ms();
+        (now.saturating_sub(self.data_ms.load(Ordering::Relaxed)), now.saturating_sub(self.sound_ms.load(Ordering::Relaxed)))
+    }
 }
 
 /// How often dead streams / default-device changes are checked.
 const HEAL_EVERY: Duration = Duration::from_millis(500);
 const RETRY_EVERY: Duration = Duration::from_secs(1);
+/// A mic stream that delivers nothing for this long is reopened.
+const MIC_STALL_MS: u64 = 2_000;
+/// A mic delivering only exact zeros for this long is reopened (real mics always have a
+/// noise floor), then again with doubling waits up to `MIC_SILENT_MAX_WAIT`.
+const MIC_SILENT_MS: u64 = 5_000;
+const MIC_SILENT_FIRST_WAIT: Duration = Duration::from_secs(15);
+const MIC_SILENT_MAX_WAIT: Duration = Duration::from_secs(600);
 
 pub struct AudioCapture {
     stop: Arc<AtomicBool>,
@@ -109,6 +173,8 @@ impl AudioCapture {
                             dead: Arc::new(AtomicBool::new(false)),
                             device_ids: Vec::new(),
                             last_try: None,
+                            feed: Feed::new(),
+                            silent_reopens: 0,
                         };
                         if let Err(e) = reopen(&mut live, &host, &cfg) {
                             klog!("[audio] {kind:?}: {e}");
@@ -180,6 +246,7 @@ fn reopen(live: &mut Live, host: &cpal::Host, cfg: &AudioConfig) -> Result<()> {
     live.streams.clear();
     live.queues.clear();
     live.last_try = Some(Instant::now());
+    live.feed = Feed::new();
     let devices = wanted_devices(live.kind, host, cfg)?;
     let dead = Arc::new(AtomicBool::new(false));
     let mut errors = Vec::new();
@@ -192,17 +259,23 @@ fn reopen(live: &mut Live, host: &cpal::Host, cfg: &AudioConfig) -> Result<()> {
                 let mut processor = MicProcessor::new(cfg.mic_params.clone());
                 processor.bind_open = cfg.mic_bind_open.clone();
                 let (mut mono, mut out) = (Vec::new(), Vec::new());
+                let feed = live.feed.clone();
                 let handler = move |st: &[f32]| {
+                    feed.record(st);
                     mono.clear();
                     mono.extend(st.chunks_exact(2).map(|c| (c[0] + c[1]) * 0.5));
                     out.clear();
                     processor.process(&mono, &mut out, None);
+                    feed.record_out(&out);
                     let mut q = q2.lock().unwrap();
                     for s in &out {
                         q.push_back(*s);
                         q.push_back(*s);
                     }
                 };
+                if let Ok(c) = device.default_input_config() {
+                    klog!("[audio] Mic: opening \"{device}\" ({} Hz, {} ch, {:?})", c.sample_rate(), c.channels(), c.sample_format());
+                }
                 open(device, false, handler, dead.clone())
             }
         };
@@ -233,14 +306,45 @@ fn heal(sources: &mut [Live], host: &cpal::Host, cfg: &AudioConfig) {
         }
         let dead = live.streams.is_empty() || live.dead.load(Ordering::Relaxed);
         let moved = !dead && wanted_devices(live.kind, host, cfg).map(|d| ids(&d) != live.device_ids).unwrap_or(false);
-        if dead || moved {
-            let why = if dead { "stream stopped" } else { "device changed" };
+        let why = if dead {
+            Some("stream stopped".to_string())
+        } else if moved {
+            Some("device changed".to_string())
+        } else if live.kind == Kind::Mic {
+            mic_problem(live)
+        } else {
+            None
+        };
+        if let Some(why) = why {
             match reopen(live, host, cfg) {
                 Ok(()) => klog!("[audio] {:?}: {why}, reopened ({} device(s))", live.kind, live.streams.len()),
                 Err(e) => klog!("[audio] {:?}: {why}, reopen failed: {e}", live.kind),
             }
         }
     }
+}
+
+/// Whether a mic stream that looks alive has silently stopped working.
+fn mic_problem(live: &mut Live) -> Option<String> {
+    let (data_age, sound_age) = live.feed.ages();
+    if data_age >= MIC_STALL_MS {
+        live.silent_reopens = 0;
+        return Some(format!("no data for {:.1}s", data_age as f64 / 1000.0));
+    }
+    if sound_age < MIC_SILENT_MS {
+        live.silent_reopens = 0;
+        return None;
+    }
+    // Only digital silence: retrying can't hurt (the mic has nothing to lose) but back off so
+    // a mic muted on purpose isn't reopened every few seconds forever.
+    let wait = MIC_SILENT_FIRST_WAIT
+        .saturating_mul(1 << live.silent_reopens.min(10))
+        .min(MIC_SILENT_MAX_WAIT);
+    if live.silent_reopens > 0 && live.last_try.is_some_and(|t| t.elapsed() < wait) {
+        return None;
+    }
+    live.silent_reopens += 1;
+    Some(format!("only digital silence for {:.0}s (attempt {})", sound_age as f64 / 1000.0, live.silent_reopens))
 }
 
 fn writer_loop(sources: &mut [Live], host: &cpal::Host, cfg: &AudioConfig, stop: &AtomicBool, start: Instant) {
@@ -250,12 +354,29 @@ fn writer_loop(sources: &mut [Live], host: &cpal::Host, cfg: &AudioConfig, stop:
     let mut buf: Vec<f32> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
     let mut last_heal = Instant::now();
+    // Once a minute, what the mic delivered and what was recorded: a silent mic in clips shows
+    // up here as "device -96 dB" (nothing from Windows) or a device level with "recorded -96 dB"
+    // (the gate, a keybind or the volume held it back).
+    let mut last_report = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(TICK);
         if last_heal.elapsed() >= HEAL_EVERY {
             last_heal = Instant::now();
             heal(sources, host, cfg);
+        }
+        if last_report.elapsed() >= Duration::from_secs(60) {
+            last_report = Instant::now();
+            for live in sources.iter().filter(|l| l.kind == Kind::Mic) {
+                let (input, recorded) = live.feed.take_peaks();
+                let (data_age, _) = live.feed.ages();
+                klog!(
+                    "[audio] Mic last minute: device peak {input:.0} dB, recorded peak {recorded:.0} dB, {} stream(s), last data {:.1}s ago, keybind {}",
+                    live.streams.len(),
+                    data_age as f64 / 1000.0,
+                    if cfg.mic_bind_open.load(Ordering::Relaxed) { "open" } else { "holding it closed" }
+                );
+            }
         }
         let elapsed = start.elapsed().as_secs_f64() - LATENCY_SECS;
         if elapsed <= 0.0 {
@@ -310,7 +431,12 @@ pub fn find_input(host: &cpal::Host, name: &str) -> Result<cpal::Device> {
             }
         }
     }
-    host.default_input_device().ok_or_else(|| anyhow!("no input device"))
+    let d = host.default_input_device().ok_or_else(|| anyhow!("no input device"))?;
+    if !name.is_empty() {
+        // The saved mic is gone (unplugged, or Windows renamed it): say so, it records another one.
+        klog!("[audio] mic \"{name}\" not found; using the Windows default \"{d}\"");
+    }
+    Ok(d)
 }
 
 pub fn list_outputs() -> Vec<String> {
@@ -432,5 +558,66 @@ impl Resampler {
             self.t -= 1.0;
             self.prev = *cur;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(feed: Arc<Feed>) -> Live {
+        Live {
+            kind: Kind::Mic,
+            queues: Vec::new(),
+            volume: 1.0,
+            sink: Box::new(std::io::sink()),
+            streams: Vec::new(),
+            dead: Arc::new(AtomicBool::new(false)),
+            device_ids: Vec::new(),
+            last_try: None,
+            feed,
+            silent_reopens: 0,
+        }
+    }
+
+    fn feed_aged(data_ms: u64, sound_ms: u64) -> Arc<Feed> {
+        let f = Arc::new(Feed { epoch: Instant::now() - Duration::from_secs(3600), data_ms: AtomicU64::new(0), sound_ms: AtomicU64::new(0), in_peak: AtomicU32::new(0), out_peak: AtomicU32::new(0) });
+        let now = f.now_ms();
+        f.data_ms.store(now - data_ms, Ordering::Relaxed);
+        f.sound_ms.store(now - sound_ms, Ordering::Relaxed);
+        f
+    }
+
+    #[test]
+    fn feed_tracks_data_and_sound_separately() {
+        let f = feed_aged(60_000, 60_000);
+        f.record(&[0.0; 64]);
+        let (data, sound) = f.ages();
+        assert!(data < 100 && sound >= 60_000, "zeros are data, not sound");
+        f.record(&[0.0, 0.01]);
+        assert!(f.ages().1 < 100);
+    }
+
+    #[test]
+    fn healthy_mic_is_left_alone() {
+        assert_eq!(mic_problem(&mut live(feed_aged(10, 10))), None);
+    }
+
+    #[test]
+    fn stalled_mic_is_reopened() {
+        assert!(mic_problem(&mut live(feed_aged(3_000, 3_000))).unwrap().contains("no data"));
+    }
+
+    #[test]
+    fn digital_silence_retries_with_backoff() {
+        let mut l = live(feed_aged(10, 6_000));
+        assert!(mic_problem(&mut l).unwrap().contains("attempt 1"));
+        l.last_try = Some(Instant::now());
+        assert_eq!(mic_problem(&mut l), None, "waits before retrying");
+        l.last_try = Some(Instant::now() - MIC_SILENT_FIRST_WAIT * 2 - Duration::from_secs(1));
+        assert!(mic_problem(&mut l).unwrap().contains("attempt 2"));
+        l.feed = feed_aged(10, 10);
+        assert_eq!(mic_problem(&mut l), None);
+        assert_eq!(l.silent_reopens, 0, "sound resets the backoff");
     }
 }

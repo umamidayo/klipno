@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
 import { Icon } from "./Icon";
+import { t } from "../lib/i18n";
 
 /** Keeps one broken page from blanking the whole app: shows the error and a way back. */
 export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: unknown }, { error: Error | null }> {
@@ -20,10 +21,10 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: u
     return (
       <div className="crash">
         <Icon name="alert" size={28} />
-        <h2>Something went wrong on this page</h2>
-        <p className="muted">The rest of Klipno still works. If this keeps happening, the details below help fix it.</p>
+        <h2>{t("Something went wrong on this page")}</h2>
+        <p className="muted">{t("The rest of Klipno still works. If this keeps happening, the details below help fix it.")}</p>
         <pre>{error.message}{"\n"}{error.stack?.split("\n").slice(1, 6).join("\n")}</pre>
-        <button className="btn primary" onClick={() => this.setState({ error: null })}>Try again</button>
+        <button className="btn primary" onClick={() => this.setState({ error: null })}>{t("Try again")}</button>
       </div>
     );
   }

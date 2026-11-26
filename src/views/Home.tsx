@@ -6,6 +6,7 @@ import { Stats } from "../components/Stats";
 import { CHANGELOG, newer } from "../lib/changelog";
 import { Icon } from "../components/Icon";
 import type { ToastApi } from "../components/Toasts";
+import { lang, t, tx } from "../lib/i18n";
 
 interface Props {
   status: Status | null;
@@ -29,7 +30,7 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
   const [notesOpen, setNotesOpen] = useState(false);
 
   useEffect(() => {
-    api.listClips().then(setClips).catch((e) => toasts.push({ kind: "error", title: "Couldn't list clips", body: errText(e) }));
+    api.listClips().then(setClips).catch((e) => toasts.push({ kind: "error", title: t("Couldn't list clips"), body: errText(e) }));
   }, [version, toasts]);
   useEffect(() => {
     getVersion().then(setAppVersion);
@@ -54,7 +55,7 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
       await api.saveSettings({ ...s, lastSeenVersion: appVersion });
       setSeen(appVersion);
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't save that", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't save that"), body: errText(e) });
     }
   };
 
@@ -67,9 +68,9 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
         </div>
         {clips && (
           <div className="home-stats">
-            <Stat value={today.length} label={today.length === 1 ? "clip today" : "clips today"} />
-            <Stat value={gameplay.length} label="in library" />
-            <Stat value={fmtSize(clips.reduce((n, c) => n + c.size, 0))} label="on disk" />
+            <Stat value={today.length} label={today.length === 1 ? t("clip today") : t("clips today")} />
+            <Stat value={gameplay.length} label={t("in library")} />
+            <Stat value={fmtSize(clips.reduce((n, c) => n + c.size, 0))} label={t("on disk")} />
           </div>
         )}
       </header>
@@ -77,9 +78,9 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
       {unseen.length > 0 && (
         <section className="home-card notes">
           <div className="notes-head">
-            <span className="notes-badge">New in {unseen[0].version}</span>
+            <span className="notes-badge">{t("New in {version}", { version: unseen[0].version })}</span>
             <h2>{unseen[0].headline}</h2>
-            <button className="icon-btn" onClick={dismissNotes} title="Got it" aria-label="Dismiss patch notes"><Icon name="x" size={18} /></button>
+            <button className="icon-btn" onClick={dismissNotes} title={t("Got it")} aria-label={t("Dismiss patch notes")}><Icon name="x" size={18} /></button>
           </div>
           <ul className="notes-list">
             {unseen.flatMap((r) => r.notes).map((n, i) => (
@@ -90,23 +91,23 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
             ))}
           </ul>
           <div className="notes-foot">
-            <button className="btn ghost small" onClick={() => setNotesOpen(true)}>All patch notes</button>
-            <button className="btn primary small" onClick={dismissNotes}>Got it</button>
+            <button className="btn ghost small" onClick={() => setNotesOpen(true)}>{t("All patch notes")}</button>
+            <button className="btn primary small" onClick={dismissNotes}>{t("Got it")}</button>
           </div>
         </section>
       )}
 
       <section className="home-section">
         <div className="home-section-head">
-          <h2>Today</h2>
-          {today.length > 0 && <span className="muted small">{today.length} clip{today.length === 1 ? "" : "s"} · {fmtSize(today.reduce((n, c) => n + c.size, 0))}</span>}
+          <h2>{t("Today")}</h2>
+          {today.length > 0 && <span className="muted small">{today.length === 1 ? t("1 clip") : t("{n} clips", { n: today.length })} · {fmtSize(today.reduce((n, c) => n + c.size, 0))}</span>}
           <div className="spacer" />
           {today.length >= 2 && (
-            <button className="btn small" onClick={makeMontage} title="Let Klipno edit today's clips into one video, cut to music">
-              <Icon name="wand" size={14} /> Auto-edit
+            <button className="btn small" onClick={makeMontage} title={t("Let Klipno edit today's clips into one video, cut to music")}>
+              <Icon name="wand" size={14} /> {t("Auto-edit")}
             </button>
           )}
-          {clips && clips.length > 0 && <button className="btn ghost small" onClick={onLibrary}>Open Library <Icon name="back" size={14} /></button>}
+          {clips && clips.length > 0 && <button className="btn ghost small" onClick={onLibrary}>{t("Open Library")} <Icon name="back" size={14} /></button>}
         </div>
         {clips === null ? (
           <div className="montage skeleton"><div className="thumb-skeleton" /></div>
@@ -114,9 +115,9 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
           <div className="home-empty">
             <Icon name="clip" size={28} />
             <div>
-              <strong>No clips yet today</strong>
+              <strong>{t("No clips yet today")}</strong>
               <span className="muted">
-                {status?.mode === "off" ? "Recording is off. Turn it on from the menu at the top." : <>Press <kbd>{prettyHotkey(status?.hotkey ?? "")}</kbd> in a game to save what just happened.</>}
+                {status?.mode === "off" ? t("Recording is off. Turn it on from the menu at the top.") : tx("Press {key} in a game to save what just happened.", { key: <kbd>{prettyHotkey(status?.hotkey ?? "")}</kbd> })}
               </span>
             </div>
           </div>
@@ -132,8 +133,8 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
       {favorites.length > 0 && (
         <section className="home-section">
           <div className="home-section-head">
-            <h2>Favorites</h2>
-            <span className="muted small">{favorites.length} starred</span>
+            <h2>{t("Favorites")}</h2>
+            <span className="muted small">{t("{n} starred", { n: favorites.length })}</span>
           </div>
           <div className="fav-strip">
             {favorites.slice(0, 12).map((c) => (
@@ -155,7 +156,7 @@ function Tile({ clip, hero, more, onOpen }: { clip: Clip; hero: boolean; more: n
   const [meta, setMeta] = useState<ClipMeta | null>(null);
   const [hover, setHover] = useState(false);
   useEffect(() => void cachedClipMeta(clip).then(setMeta).catch(() => {}), [clip]);
-  const time = new Date(clip.modified).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const time = new Date(clip.modified).toLocaleTimeString(lang(), { hour: "numeric", minute: "2-digit" });
   return (
     <button className={`tile ${hero ? "hero" : ""}`} onClick={onOpen} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} title={clip.name}>
       {meta?.thumb ? <img src={fileUrl(meta.thumb)} alt="" draggable={false} /> : <div className="thumb-skeleton" />}
@@ -164,7 +165,7 @@ function Tile({ clip, hero, more, onOpen }: { clip: Clip; hero: boolean; more: n
         <strong>{clipTitle(clip)}</strong>
         <span>{time}{meta && ` · ${fmtTime(meta.info.duration)}`}</span>
       </span>
-      {more > 0 && <span className="tile-more">+{more + 1} more</span>}
+      {more > 0 && <span className="tile-more">{t("+{n} more", { n: more + 1 })}</span>}
     </button>
   );
 }
@@ -180,17 +181,17 @@ function Stat({ value, label }: { value: string | number; label: string }) {
 
 function StatusLine({ status }: { status: Status | null }) {
   if (!status) return <>…</>;
-  if (status.mode === "off") return <>Recording is off.</>;
+  if (status.mode === "off") return <>{t("Recording is off.")}</>;
   if (status.running && status.target)
     return (
       <>
-        <span className="live-dot" /> Recording {status.target}. Press <kbd>{prettyHotkey(status.hotkey)}</kbd> to clip.
+        <span className="live-dot" /> {tx("Recording {target}. Press {key} to clip.", { target: status.target, key: <kbd>{prettyHotkey(status.hotkey)}</kbd> })}
       </>
     );
-  return <>{status.mode === "games" ? "Waiting for a game. Klipno starts recording when you play." : "Ready to record your desktop."}</>;
+  return <>{status.mode === "games" ? t("Waiting for a game. Klipno starts recording when you play.") : t("Ready to record your desktop.")}</>;
 }
 
 function greeting(): string {
   const h = new Date().getHours();
-  return h < 5 ? "Late night session?" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  return t(h < 5 ? "Late night session?" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening");
 }

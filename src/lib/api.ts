@@ -1,5 +1,6 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import type { Project } from "./project";
+import { lang, t } from "./i18n";
 
 export interface Settings {
   clipsDir: string;
@@ -51,6 +52,8 @@ export interface Settings {
   onboarded: boolean;
   lastSeenVersion: string;
   soundFolders: string[];
+  /** UI language code; "" = follow Windows. */
+  language: string;
 }
 
 export interface CustomTheme {
@@ -314,11 +317,11 @@ export function fmtSize(bytes: number): string {
 
 export function fmtAgo(ms: number): string {
   const d = (Date.now() - ms) / 1000;
-  if (d < 60) return "just now";
-  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
-  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
-  if (d < 86400 * 7) return `${Math.floor(d / 86400)}d ago`;
-  return new Date(ms).toLocaleDateString();
+  if (d < 60) return t("just now");
+  if (d < 3600) return t("{n}m ago", { n: Math.floor(d / 60) });
+  if (d < 86400) return t("{n}h ago", { n: Math.floor(d / 3600) });
+  if (d < 86400 * 7) return t("{n}d ago", { n: Math.floor(d / 86400) });
+  return new Date(ms).toLocaleDateString(lang());
 }
 
 export interface UpdateInfo {

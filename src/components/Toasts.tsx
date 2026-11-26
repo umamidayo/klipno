@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { t as tr } from "../lib/i18n";
 
 export interface Toast {
   id: number;
@@ -75,7 +76,7 @@ export function Toasts({ toasts }: { toasts: ToastApi }) {
               {t.action.label}
             </button>
           )}
-          <button className="icon-btn" onClick={() => toasts.dismiss(t.id)} aria-label="Dismiss">
+          <button className="icon-btn" onClick={() => toasts.dismiss(t.id)} aria-label={tr("Dismiss")}>
             <Icon name="x" />
           </button>
         </div>

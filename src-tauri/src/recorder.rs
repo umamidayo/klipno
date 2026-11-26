@@ -494,9 +494,17 @@ impl Snapshot {
             let path = self.dir.join(format!("{}_{kind}.ts", self.id));
             self.temps.push(path.clone());
             // Extra so the audio fully covers the video's start.
-            if ring.join(span + SEGMENT_SECS as f64, &path).is_ok() {
-                audio.push((kind, path));
+            match ring.join(span + SEGMENT_SECS as f64, &path) {
+                Ok(bytes) => {
+                    klog!("[clip] {kind} audio: {bytes} bytes");
+                    audio.push((kind, path));
+                }
+                // Not silent any more: a missing mic track used to leave no trace in the log.
+                Err(e) => klog!("[clip] {kind} audio left out: {e}"),
             }
+        }
+        if self.audio.iter().any(|(k, _)| *k == "mic") && !audio.iter().any(|(k, _)| *k == "mic") {
+            klog!("[clip] the mic is on but this clip has no mic track");
         }
         let tmp = |name: &str| out.with_extension(format!("{name}.tmp.mp4"));
 

@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, errText, fmtSize } from "../lib/api";
 import { Icon } from "./Icon";
 import type { ToastApi } from "./Toasts";
+import { t } from "../lib/i18n";
 
 type Scan = { count: number; bytes: number; folders: string[] };
 
@@ -18,11 +19,11 @@ export function ImportClips({ onClose, toasts }: { onClose: () => void; toasts: 
   useEffect(() => void api.importSources().then(setSources, () => {}), []);
   useEffect(() => {
     setScan(null);
-    if (source) api.importScan(source).then(setScan, (e) => toasts.push({ kind: "error", title: "Couldn't read that folder", body: errText(e) }));
+    if (source) api.importScan(source).then(setScan, (e) => toasts.push({ kind: "error", title: t("Couldn't read that folder"), body: errText(e) }));
   }, [source, toasts]);
 
   const browse = async () => {
-    const dir = await open({ directory: true, title: "Folder with your old clips" });
+    const dir = await open({ directory: true, title: t("Folder with your old clips") });
     if (typeof dir === "string") setSource(dir);
   };
   const run = async () => {
@@ -33,12 +34,12 @@ export function ImportClips({ onClose, toasts }: { onClose: () => void; toasts: 
       const r = await api.importClips(source, copy);
       toasts.push(
         r.failed.length
-          ? { kind: "error", title: `Imported ${r.imported}, ${r.failed.length} failed`, body: r.failed.slice(0, 3).join("\n") }
-          : { kind: "success", title: `Imported ${r.imported} clip${r.imported === 1 ? "" : "s"}` },
+          ? { kind: "error", title: t("Imported {n}, {failed} failed", { n: r.imported, failed: r.failed.length }), body: r.failed.slice(0, 3).join("\n") }
+          : { kind: "success", title: r.imported === 1 ? t("Imported 1 clip") : t("Imported {n} clips", { n: r.imported }) },
       );
       onClose();
     } catch (e) {
-      toasts.push({ kind: "error", title: "Import failed", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Import failed"), body: errText(e) });
       setProgress(null);
     } finally {
       un();
@@ -49,8 +50,8 @@ export function ImportClips({ onClose, toasts }: { onClose: () => void; toasts: 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="modal picker import" role="dialog" aria-labelledby="import-title">
-        <h2 id="import-title">Import clips</h2>
-        <p className="muted small">Bring the clips you made with Medal, OBS, NVIDIA or any other app into Klipno. Clips in game folders keep their folder; the rest go to "Imported".</p>
+        <h2 id="import-title">{t("Import clips")}</h2>
+        <p className="muted small">{t("Bring the clips you made with Medal, OBS, NVIDIA or any other app into Klipno. Clips in game folders keep their folder; the rest go to \"Imported\".")}</p>
         <div className="import-sources">
           {sources.map(([label, path]) => (
             <button key={path} className={`import-src ${source === path ? "on" : ""}`} onClick={() => setSource(path)} disabled={busy}>
@@ -59,25 +60,25 @@ export function ImportClips({ onClose, toasts }: { onClose: () => void; toasts: 
             </button>
           ))}
           <button className={`import-src ${source && !sources.some(([, p]) => p === source) ? "on" : ""}`} onClick={browse} disabled={busy}>
-            <strong><Icon name="folder" size={14} /> Choose a folder…</strong>
-            <span className="muted small">{source && !sources.some(([, p]) => p === source) ? source : "Any folder with videos (mp4, mkv, mov, webm)"}</span>
+            <strong><Icon name="folder" size={14} /> {t("Choose a folder…")}</strong>
+            <span className="muted small">{source && !sources.some(([, p]) => p === source) ? source : t("Any folder with videos (mp4, mkv, mov, webm)")}</span>
           </button>
         </div>
         {source && (
           <div className="import-summary">
             {!scan ? (
-              <span className="muted small">Looking for videos…</span>
+              <span className="muted small">{t("Looking for videos…")}</span>
             ) : scan.count === 0 ? (
-              <span className="muted small">No videos found there (Klipno looks 3 folders deep).</span>
+              <span className="muted small">{t("No videos found there (Klipno looks 3 folders deep).")}</span>
             ) : (
               <>
-                <strong>{scan.count} video{scan.count === 1 ? "" : "s"} · {fmtSize(scan.bytes)}</strong>
-                <span className="muted small">Into: {scan.folders.slice(0, 6).join(", ")}{scan.folders.length > 6 ? ` and ${scan.folders.length - 6} more` : ""}</span>
+                <strong>{scan.count === 1 ? t("1 video") : t("{n} videos", { n: scan.count })} · {fmtSize(scan.bytes)}</strong>
+                <span className="muted small">{t("Into: {folders}", { folders: scan.folders.slice(0, 6).join(", ") })}{scan.folders.length > 6 ? t(" and {n} more", { n: scan.folders.length - 6 }) : ""}</span>
                 <div className="seg">
-                  <button className={copy ? "on" : ""} onClick={() => setCopy(true)} disabled={busy}>Copy</button>
-                  <button className={!copy ? "on" : ""} onClick={() => setCopy(false)} disabled={busy}>Move</button>
+                  <button className={copy ? "on" : ""} onClick={() => setCopy(true)} disabled={busy}>{t("Copy")}</button>
+                  <button className={!copy ? "on" : ""} onClick={() => setCopy(false)} disabled={busy}>{t("Move")}</button>
                 </div>
-                <span className="muted small">{copy ? "The originals stay where they are (uses more disk space)." : "Frees the space: the clips leave the old folder, so the other app won't show them anymore."}</span>
+                <span className="muted small">{copy ? t("The originals stay where they are (uses more disk space).") : t("Frees the space: the clips leave the old folder, so the other app won't show them anymore.")}</span>
               </>
             )}
           </div>
@@ -86,13 +87,13 @@ export function ImportClips({ onClose, toasts }: { onClose: () => void; toasts: 
           {progress ? (
             <div className="progress inline">
               <div style={{ width: `${progress[1] ? Math.round((progress[0] / progress[1]) * 100) : 0}%` }} />
-              <span>Importing {progress[0]} / {progress[1]}</span>
+              <span>{t("Importing {done} / {total}", { done: progress[0], total: progress[1] })}</span>
             </div>
           ) : (
             <>
-              <button className="btn ghost" onClick={onClose}>Cancel</button>
+              <button className="btn ghost" onClick={onClose}>{t("Cancel")}</button>
               <button className="btn primary" onClick={run} disabled={!scan?.count}>
-                <Icon name="download" /> {copy ? "Copy" : "Move"} {scan?.count ? `${scan.count} clip${scan.count === 1 ? "" : "s"}` : "clips"}
+                <Icon name="download" /> {scan?.count === 1 ? (copy ? t("Copy 1 clip") : t("Move 1 clip")) : t(copy ? "Copy {n} clips" : "Move {n} clips", { n: scan?.count || "" })}
               </button>
             </>
           )}

@@ -14,6 +14,7 @@ import { WindowControls } from "./components/TitleBar";
 import { ModeMenu } from "./components/ModeMenu";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import logo from "./assets/klipno.svg";
+import { t } from "./lib/i18n";
 
 type View =
   | { name: "home" }
@@ -44,7 +45,7 @@ export default function App() {
       listen<Status>("status", (e) => setStatus(e.payload)),
       // Hotkey pressed: show feedback immediately; the same toast updates when the clip is ready.
       listen<{ id: number; label: string; secs: number }>("clip-started", (e) => {
-        const toastId = toastRef.current.push({ kind: "progress", title: "Clipped!", body: `${e.payload.label} · last ${e.payload.secs}s · saving…` });
+        const toastId = toastRef.current.push({ kind: "progress", title: t("Clipped!"), body: t("{label} · last {secs}s · saving…", e.payload) });
         pendingClips.current.set(e.payload.id, toastId);
       }),
       listen<{ id: number; path: string; hiddenSecs: number }>("clip-saved", (e) => {
@@ -52,9 +53,9 @@ export default function App() {
         const { id, path, hiddenSecs } = e.payload;
         const toast = {
           kind: "success" as const,
-          title: "Clip saved",
-          body: path.split(/[\\/]/).pop() + (hiddenSecs >= 0.5 ? ` · ${Math.round(hiddenSecs)}s hidden while tabbed out` : ""),
-          action: { label: "Show", run: () => api.showInFolder(path) },
+          title: t("Clip saved"),
+          body: path.split(/[\\/]/).pop() + (hiddenSecs >= 0.5 ? t(" · {secs}s hidden while tabbed out", { secs: Math.round(hiddenSecs) }) : ""),
+          action: { label: t("Show"), run: () => api.showInFolder(path) },
         };
         const toastId = pendingClips.current.get(id);
         pendingClips.current.delete(id);
@@ -62,7 +63,7 @@ export default function App() {
       }),
       listen("library-changed", () => setLibraryVersion((v) => v + 1)),
       listen<{ id: number; error: string }>("clip-error", (e) => {
-        const toast = { kind: "error" as const, title: "Couldn't save clip", body: e.payload.error };
+        const toast = { kind: "error" as const, title: t("Couldn't save clip"), body: e.payload.error };
         const toastId = pendingClips.current.get(e.payload.id);
         pendingClips.current.delete(e.payload.id);
         if (toastId === undefined || !toastRef.current.update(toastId, toast)) toastRef.current.push(toast);
@@ -82,11 +83,11 @@ export default function App() {
         if (!u.available) return;
         toastRef.current.push({
           kind: "info",
-          title: `Klipno ${u.latest} is out`,
-          body: "Update now, or later from Settings → About.",
+          title: t("Klipno {version} is out", { version: u.latest }),
+          body: t("Update now, or later from Settings → About."),
           action: {
-            label: "Update",
-            run: () => api.installUpdate(u).catch((e) => toastRef.current.push({ kind: "error", title: "Couldn't update", body: errText(e) })),
+            label: t("Update"),
+            run: () => api.installUpdate(u).catch((e) => toastRef.current.push({ kind: "error", title: t("Couldn't update"), body: errText(e) })),
           },
         });
       })
@@ -97,7 +98,7 @@ export default function App() {
     try {
       await api.saveClip();
     } catch (e) {
-      toasts.push({ kind: "error", title: "Couldn't save clip", body: errText(e) });
+      toasts.push({ kind: "error", title: t("Couldn't save clip"), body: errText(e) });
     }
   }, [toasts]);
 
@@ -115,22 +116,22 @@ export default function App() {
         <>
         <nav className="tabs">
           <button className={view.name === "home" ? "tab active" : "tab"} onClick={() => setView({ name: "home" })}>
-            <Icon name="home" /> Home
+            <Icon name="home" /> {t("Home")}
           </button>
           <button className={inLibrary ? "tab active" : "tab"} onClick={toLibrary}>
-            <Icon name="grid" /> Library
+            <Icon name="grid" /> {t("Library")}
           </button>
           <button className={view.name === "edit" ? "tab active" : "tab"} onClick={() => setView({ name: "edit" })}>
-            <Icon name="wand" /> Edit
+            <Icon name="wand" /> {t("Edit")}
           </button>
           <button className={view.name === "settings" ? "tab active" : "tab"} onClick={() => setView({ name: "settings" })}>
-            <Icon name="settings" /> Settings
+            <Icon name="settings" /> {t("Settings")}
           </button>
         </nav>
         <div className="spacer" data-tauri-drag-region />
         <ModeMenu status={status} toasts={toasts} />
-        <button className="btn primary" onClick={saveNow} disabled={!status?.running} title={status?.running ? "Save the last few seconds" : "Not recording right now"}>
-          <Icon name="clip" /> Save clip
+        <button className="btn primary" onClick={saveNow} disabled={!status?.running} title={status?.running ? t("Save the last few seconds") : t("Not recording right now")}>
+          <Icon name="clip" /> {t("Save clip")}
           {status?.hotkey && !status.hotkeyError && <kbd>{prettyHotkey(status.hotkey)}</kbd>}
         </button>
         </>
@@ -150,7 +151,7 @@ export default function App() {
         <div className="banner warn">
           <Icon name="alert" />
           <span>{status.hotkeyError}</span>
-          <button className="btn ghost small" onClick={() => setView({ name: "settings" })}>Change hotkey</button>
+          <button className="btn ghost small" onClick={() => setView({ name: "settings" })}>{t("Change hotkey")}</button>
         </div>
       )}
 
@@ -168,7 +169,7 @@ export default function App() {
           />
         )}
         {!onboarding && view.name === "edit" && (
-          <Suspense fallback={<div className="muted small" style={{ padding: 24 }}><span className="spinner" /> Opening the editor…</div>}>
+          <Suspense fallback={<div className="muted small" style={{ padding: 24 }}><span className="spinner" /> {t("Opening the editor…")}</div>}>
             <Studio
               autoClips={view.auto}
               version={libraryVersion}

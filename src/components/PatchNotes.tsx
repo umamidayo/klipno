@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { CHANGELOG } from "../lib/changelog";
 import { Icon } from "./Icon";
+import { lang, t } from "../lib/i18n";
 
 /** Every release's patch notes, newest first. Opened from Home and Settings → About. */
 export function PatchNotes({ onClose }: { onClose: () => void }) {
@@ -20,17 +21,17 @@ export function PatchNotes({ onClose }: { onClose: () => void }) {
       <div className="modal patch-notes" role="dialog" aria-labelledby="notes-title">
         <div className="trimmer-head">
           <div>
-            <h2 id="notes-title">Patch notes</h2>
-            <p className="muted small">What changed in each version of Klipno.</p>
+            <h2 id="notes-title">{t("Patch notes")}</h2>
+            <p className="muted small">{t("What changed in each version of Klipno.")}</p>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
+          <button className="icon-btn" onClick={onClose} aria-label={t("Close")}><Icon name="x" size={18} /></button>
         </div>
         <div className="patch-scroll">
           {CHANGELOG.map((r) => (
             <section key={r.version} className="patch-release">
               <div className="patch-release-head">
                 <span className="notes-badge">{r.version}</span>
-                <span className="muted small">{new Date(r.date + "T00:00").toLocaleDateString([], { year: "numeric", month: "long", day: "numeric" })}</span>
+                <span className="muted small">{new Date(r.date + "T00:00").toLocaleDateString(lang(), { year: "numeric", month: "long", day: "numeric" })}</span>
               </div>
               <h3>{r.headline}</h3>
               <ul className="notes-list single">
