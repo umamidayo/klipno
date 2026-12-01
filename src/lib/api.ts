@@ -275,7 +275,8 @@ export const api = {
   listMedia: () => invoke<LibraryFile[]>("list_media"),
   importMedia: (paths: string[]) => invoke<void>("import_media", { paths }),
   removeMedia: (path: string) => invoke<void>("remove_media", { path }),
-  importMusic: (path: string) => invoke<void>("import_music", { path }),
+  /** Returns where the copy went. */
+  importMusic: (path: string) => invoke<string>("import_music", { path }),
   removeMusic: (path: string) => invoke<void>("remove_music", { path }),
   clipMeta: (path: string) => invoke<ClipMeta>("clip_meta", { path }),
   timelineAssets: (path: string) => invoke<TimelineAssets>("timeline_assets", { path }),

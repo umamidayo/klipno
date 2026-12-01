@@ -1,6 +1,6 @@
 [package]
 name = "klipno"
-version = "0.10.0"
+version = "0.10.1"
 description = "Lightweight, private game clipping"
 authors = ["you"]
 edition = "2024"

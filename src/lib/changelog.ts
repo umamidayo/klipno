@@ -9,6 +9,19 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.10.1",
+    date: "2026-12-01",
+    headline: "Auto-edit fixes, a step-by-step Auto-edit, and easier clip picking in the editor",
+    notes: [
+      { title: "Auto-edit without music", text: "Auto-edit with \"No music\" no longer gets stuck forever." },
+      { title: "Keep or replace your edit", text: "With an edit already open, Generate now asks whether to save it and start a new edit, replace it, or cancel. Before, the question opened hidden behind Auto-edit, so nothing seemed to happen." },
+      { title: "Step by step", text: "Auto-edit walks you through Clips, Music and Style one step at a time, with a summary before you Generate. Clips show as thumbnails, with search, a game filter and Select all, and it stays smooth with thousands of clips. Import a song or add a music folder right from the Music step." },
+      { title: "Waveforms you can read", text: "Sounds on the timeline now show their real waveform, so you can see the beats, and loud songs no longer look like one solid block in the sounds list." },
+      { title: "Add clips from the Library", text: "Select clips in the Library and click Add to edit to put them at the end of your timeline, oldest first." },
+      { title: "Watch before you add", text: "In the editor's media panel, click ▶ or double-click a clip to watch it in the same viewer as the Library, then add it at the playhead. A game filter helps you find the right clips." },
+    ],
+  },
+  {
     version: "0.10.0",
     date: "2026-12-01",
     headline: "Auto-edit finds the action from how hard you're playing",

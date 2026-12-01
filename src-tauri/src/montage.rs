@@ -773,7 +773,8 @@ pub fn auto(tools: &Tools, req: &AutoRequest, music: Option<(PathBuf, Option<f64
             }
             analyze(&s, 11025.0, *bpm)
         }
-        None => Beats { period: 0.5, phase: 0.0, duration: f64::MAX, energy: vec![1.0], hop: f64::MAX },
+        // duration 0: no song to scan for a start point (f64::MAX here made plan() loop forever).
+        None => Beats { period: 0.5, phase: 0.0, duration: 0.0, energy: vec![1.0], hop: f64::MAX },
     };
     let title = req.title.as_ref().filter(|t| !t.text.trim().is_empty() || !t.subtitle.trim().is_empty());
     let plan = plan(&durations, &beats, req.beats_per_clip, title.is_some(), |i, len| best_moment(&sounds[i], RATE as f32, durations[i], len, &inputs[i]))?;
@@ -1325,6 +1326,14 @@ mod tests {
         let beats = Beats { period: 0.5, phase: 0.0, duration: 120.0, energy, hop: 0.1 };
         let p = plan(&[30.0; 4], &beats, 8, true, |_, _| 0.0).unwrap();
         assert!(p.music_start >= 40.0, "{}", p.music_start);
+    }
+
+    #[test]
+    fn plan_without_music_finishes() {
+        // Same grid auto() uses when no song is picked; used to hang.
+        let beats = Beats { period: 0.5, phase: 0.0, duration: 0.0, energy: vec![1.0], hop: f64::MAX };
+        let p = plan(&[30.0; 4], &beats, 0, false, |_, _| 0.0).unwrap();
+        assert_eq!(p.music_start, 0.0);
     }
 }
 

@@ -18,8 +18,8 @@ import { importToast, stopImport, useImport, watchImports } from "./lib/importJo
 
 type View =
   | { name: "home" }
-  /** `auto`: open Auto-edit with these clips. */
-  | { name: "edit"; auto?: string[] }
+  /** `auto`: open Auto-edit with these clips. `add`: put these clips at the end of the timeline. */
+  | { name: "edit"; auto?: string[]; add?: string[] }
   /** `open`: clip to show in the viewer over the library. */
   | { name: "library"; open?: string }
   | { name: "settings" };
@@ -209,6 +209,7 @@ export default function App() {
           <Suspense fallback={<div className="muted small" style={{ padding: 24 }}><span className="spinner" /> {t("Opening the editor…")}</div>}>
             <Studio
               autoClips={view.auto}
+              addClips={view.add}
               version={libraryVersion}
               onExported={(path) => {
                 setLibraryVersion((v) => v + 1);
@@ -224,6 +225,7 @@ export default function App() {
             status={status}
             initialOpen={view.open}
             onMontage={(clips) => setView({ name: "edit", auto: clips })}
+            onAddToEdit={(clips) => setView({ name: "edit", add: clips })}
             toasts={toasts}
           />
         )}

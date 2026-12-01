@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { t } from "../lib/i18n";
 
@@ -11,19 +12,21 @@ export interface ConfirmOptions {
   cancelLabel?: string;
   /** Red confirm button (deleting, discarding). */
   danger?: boolean;
+  /** A third choice between Cancel and confirm; picking it resolves "alt". */
+  altLabel?: string;
 }
 
-type Confirm = (o: ConfirmOptions) => Promise<boolean>;
+type Confirm = (o: ConfirmOptions) => Promise<boolean | "alt">;
 const Ctx = createContext<Confirm>(async () => false);
 
 /** `const confirm = useConfirm(); if (await confirm({ title: "Delete?" })) ...` */
 export const useConfirm = () => useContext(Ctx);
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [current, setCurrent] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null);
+  const [current, setCurrent] = useState<(ConfirmOptions & { resolve: (v: boolean | "alt") => void }) | null>(null);
   const confirm = useCallback<Confirm>((o) => new Promise((resolve) => setCurrent({ ...o, resolve })), []);
   const close = useCallback(
-    (v: boolean) => {
+    (v: boolean | "alt") => {
       current?.resolve(v);
       setCurrent(null);
     },
@@ -53,7 +56,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   return (
     <Ctx.Provider value={confirm}>
       {children}
-      {current && (
+      {/* Portaled like the other modals, and opened last, so it's above whichever asked. */}
+      {current && createPortal(
         <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
           <div className="modal" role="alertdialog" aria-labelledby="confirm-title">
             <div className={`modal-icon ${current.danger ? "danger" : ""}`}>
@@ -75,12 +79,14 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             </div>
             <div className="modal-actions">
               <button className="btn ghost" onClick={() => close(false)}>{current.cancelLabel ?? t("Cancel")}</button>
+              {current.altLabel && <button className="btn" onClick={() => close("alt")}>{current.altLabel}</button>}
               <button ref={okRef} className={`btn ${current.danger ? "danger" : "primary"}`} onClick={() => close(true)}>
                 {current.confirmLabel ?? t("OK")}
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </Ctx.Provider>
   );

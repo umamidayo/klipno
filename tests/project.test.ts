@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blends, detachAudio, effectValues, emptyProject, fitAt, fits, frameAt, isStill, keyTimes, migrate, newEffect, newText, newTrack, removeKey, removeTrack, setValue, split, toggleAnim, total, trackGain, transitionStyles, valueAt, moveKeys, easeKeys, deleteKeys, isEased, moveTrack, rippleDelete, gainAt, PRESETS, effectDef, levelAt, len, srcAt, atSrc, partnerOf, splitLinked, copyEffects, EFFECTS, EFFECT_GROUPS, isLocked, type Effect, type Param, type Project, type VideoItem } from "../src/lib/project.ts";
+import { waveBars, blends, detachAudio, effectValues, emptyProject, fitAt, fits, frameAt, isStill, keyTimes, migrate, newEffect, newText, newTrack, removeKey, removeTrack, setValue, split, toggleAnim, total, trackGain, transitionStyles, valueAt, moveKeys, easeKeys, deleteKeys, isEased, moveTrack, rippleDelete, gainAt, PRESETS, effectDef, levelAt, len, srcAt, atSrc, partnerOf, splitLinked, copyEffects, EFFECTS, EFFECT_GROUPS, isLocked, type Effect, type Param, type Project, type VideoItem } from "../src/lib/project.ts";
 
 const clip = (at: number, length: number, track = 0, transition = "fade"): VideoItem => ({ file: "x", at, start: 0, end: length, volume: 1, track, transition });
 const proj = (video: VideoItem[], extra: Partial<Project> = {}): Project => ({ ...emptyProject(), videoTracks: [newTrack(), newTrack()], video, ...extra });
@@ -184,4 +184,14 @@ test("every effect has an FX tab section; locked tracks", () => {
   const p = { ...emptyProject(), audioTracks: [newTrack(), { ...newTrack(), locked: true }] };
   assert.equal(isLocked(p, "audio", 1), true);
   assert.equal(isLocked(p, "audio", 0), false);
+});
+
+test("waveBars shows the shape of a loud song instead of a solid block", () => {
+  // Mastered song: peaks pinned near 1, a slightly quieter verse in the middle.
+  const peaks = [...Array(100).fill(0.99), ...Array(100).fill(0.9), ...Array(100).fill(0.99)];
+  const bars = waveBars(peaks, 3);
+  assert.deepEqual(bars, [1, 0.15, 1]);
+  assert.deepEqual(waveBars([0, 0, 0, 0], 2), [0, 0], "silence stays flat");
+  assert.deepEqual(waveBars([0.5, 0.5], 2), [1, 1], "steady sound fills");
+  assert.deepEqual(waveBars([], 40), []);
 });

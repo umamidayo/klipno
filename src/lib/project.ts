@@ -172,6 +172,26 @@ export const PEAK_RATE = 50;
  * The sound's peak level at `t` (1 = 0 dBFS): every clip and sound playing then, with its volume,
  * volume keyframes, mute and solo, from each file's peaks. `only` limits it to one track.
  */
+
+/**
+ * `n` bar heights (0..1) for a small waveform from audio peaks. Each bar is its slice's average,
+ * stretched between the file's quietest and loudest bar: loud, mastered songs peak near 1 almost
+ * everywhere, so raw peaks would draw one solid block.
+ */
+export function waveBars(peaks: number[], n: number): number[] {
+  if (!peaks.length) return [];
+  const avg = Array.from({ length: n }, (_, k) => {
+    const a = Math.floor((k * peaks.length) / n);
+    const b = Math.max(a + 1, Math.floor(((k + 1) * peaks.length) / n));
+    const s = peaks.slice(a, b);
+    return s.reduce((x, y) => x + y, 0) / s.length;
+  });
+  const lo = Math.min(...avg);
+  const hi = Math.max(...avg);
+  if (hi <= 0) return avg.map(() => 0);
+  // Silence stays flat; otherwise the quietest bar is still visible.
+  return avg.map((v) => (v <= 0.001 ? 0 : hi - lo < 1e-6 ? 1 : 0.15 + (0.85 * (v - lo)) / (hi - lo)));
+}
 export function levelAt(p: Project, t: number, peaks: Map<string, number[]>, only?: { kind: "video" | "audio"; track: number }): number {
   let sum = 0;
   for (const kind of ["video", "audio"] as const) {

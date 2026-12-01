@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
@@ -65,6 +65,8 @@ import {
   valueAt,
   VideoItem,
   VOLUME_EFFECT,
+  waveBars,
+  PEAK_RATE,
 } from "../lib/project";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
@@ -72,6 +74,7 @@ import { useConfirm } from "../components/Confirm";
 import type { ToastApi } from "../components/Toasts";
 import { lang, mark, t as tr } from "../lib/i18n";
 import { usePaged } from "../lib/paging";
+import Player from "./Player";
 
 const STORE_KEY = "klipno.editProject";
 const NAME_KEY = "klipno.editName";
@@ -129,6 +132,8 @@ type Commit = (next: Project | ((p: Project) => Project), mergeKey?: string) => 
 interface Props {
   /** Open "Auto-edit" with these clips (from Home or a Library selection). */
   autoClips?: string[];
+  /** Put these clips at the end of the timeline on open (Library's "Add to edit"). */
+  addClips?: string[];
   version: number;
   onExported: (path: string) => void;
   toasts: ToastApi;
@@ -202,7 +207,7 @@ function Splitter({ dir, value, min, max, invert, onChange }: { dir: "x" | "y"; 
 }
 
 /** The Edit tab: a multi-track video editor, with "Auto-edit" to build an edit for you. */
-export default function Studio({ autoClips, version, onExported, toasts }: Props) {
+export default function Studio({ autoClips, addClips, version, onExported, toasts }: Props) {
   const confirm = useConfirm();
 
   // ---- project + undo history
@@ -435,6 +440,36 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
       toasts.push({ kind: "error", title: tr("Couldn't add that"), body: errText(e) });
     }
   };
+  /** Clips one after another at the end of the first unlocked video track, as one undo step. */
+  const appendVideos = async (paths: string[]) => {
+    const k = project.videoTracks.findIndex((tr) => !tr.locked);
+    if (k < 0) return toasts.push({ kind: "error", title: tr("Couldn't add that"), body: tr("Every video track is locked.") });
+    const lens = await Promise.all(paths.map((p) => mediaDuration(p).then((d) => (d === Infinity ? IMAGE_SECONDS : d), () => null)));
+    const ok = paths.filter((_, i) => lens[i] !== null);
+    if (!ok.length) return toasts.push({ kind: "error", title: tr("Couldn't add that") });
+    // Where the new clips start: shown at the playhead once they're in.
+    const from = Math.max(0, ...project.video.filter((m) => m.track === k).map(endOf));
+    commit((p) => {
+      let q = p;
+      paths.forEach((file, i) => {
+        const end = lens[i];
+        if (end === null) return;
+        const at = fitAt(q, k, end, Math.max(0, ...q.video.filter((m) => m.track === k).map(endOf)));
+        q = { ...q, video: [...q.video, { file, at, start: 0, end, volume: 1, track: k, transition: "fade" }] };
+      });
+      return q;
+    });
+    setSel(NONE);
+    setT(from);
+    toasts.push({ kind: "success", title: ok.length === 1 ? tr("Added 1 clip") : tr("Added {n} clips", { n: ok.length }), body: ok.length < paths.length ? tr("{n} couldn't be read.", { n: paths.length - ok.length }) : undefined });
+  };
+  // Once per open (a ref, so React's dev double-run doesn't add them twice).
+  const added = useRef(false);
+  useEffect(() => {
+    if (added.current || !addClips?.length) return;
+    added.current = true;
+    appendVideos(addClips);
+  }, []);
   const insertSound = async (path: string, at: number, track: number) => {
     if (lockedTrack("audio", track)) return;
     try {
@@ -626,19 +661,24 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
     try {
       if (!quiet && (copy || target !== savedName)) {
         const taken = (await api.listProjects()).some((x) => x.name.toLowerCase() === target.toLowerCase());
-        if (taken && !(await confirm({ title: tr("Replace \"{name}\"?", { name: target }), body: tr("There's already a saved edit with that name."), confirmLabel: tr("Replace"), danger: true }))) return;
+        if (taken && !(await confirm({ title: tr("Replace \"{name}\"?", { name: target }), body: tr("There's already a saved edit with that name."), confirmLabel: tr("Replace"), danger: true }))) return false;
       }
       setSaving(true);
       const saved = await api.saveProject(target, JSON.stringify({ app: "klipno", version: 1, project }));
-      if (copy) return toasts.push({ kind: "success", title: tr("Saved a copy as \"{name}\"", { name: saved }) });
+      if (copy) {
+        toasts.push({ kind: "success", title: tr("Saved a copy as \"{name}\"", { name: saved }) });
+        return true;
+      }
       // Saving under a new name renames the edit.
       if (savedName && savedName.toLowerCase() !== saved.toLowerCase()) await api.deleteProject(savedName).catch(() => {});
       savedRef.current = project;
       setSavedName(saved);
       setName(saved);
       if (!quiet) toasts.push({ kind: "success", title: tr("Saved \"{name}\"", { name: saved }), body: tr("It saves itself as you keep editing.") });
+      return true;
     } catch (e) {
       toasts.push({ kind: "error", title: tr("Couldn't save the edit"), body: errText(e) });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -935,13 +975,27 @@ export default function Studio({ autoClips, version, onExported, toasts }: Props
           initial={auto}
           clips={clips}
           sounds={sounds}
-          hasEdit={project.video.length > 0}
+          hasEdit={hasContent}
+          onSoundsChanged={() => {
+            loadSounds();
+            loadFolders();
+          }}
           onClose={() => setAuto(null)}
-          onCreated={(p) => {
+          onCreated={async (p, mode) => {
+            if (mode === "new") {
+              // Keep the current edit: save it (quietly if it already has a name), then start fresh.
+              if (unsaved && !(await saveProject(false, !!savedName))) return false;
+              remember(savedName);
+              savedRef.current = null;
+              setSavedName(null);
+              setName(tr("My edit"));
+            }
             commit(migrate(p));
             setAuto(null);
             setT(0);
             setSel(NONE);
+            setProps(null);
+            return true;
           }}
           toasts={toasts}
         />
@@ -1473,6 +1527,7 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
       entries: gone
         ? [{ sep: true, label: tr("This file is missing") }, { label: tr("Refresh the list"), icon: "restore", onClick: () => (clip ? lib.onClipsChanged() : onChanged()) }]
         : [
+            ...(isImage(path) ? [] : [{ label: tr("Watch"), icon: "play", onClick: () => setWatching(path) }]),
             { label: tr("Add at the playhead"), icon: "plus", onClick: () => lib.onAdd("video", path) },
             ...(isImage(path) ? [] : [{ label: tr("Add only its sound"), icon: "volume", onClick: () => lib.onAdd("audio", path) }]),
             { label: tr("Show in folder"), icon: "folder", onClick: () => api.showInFolder(path) },
@@ -1488,6 +1543,8 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
           ],
     });
   };
+  /** Path of the card open in the player (looked up each render, so favorites and renames show). */
+  const [watching, setWatching] = useState<string | null>(null);
   const deleteClip = (path: string) => api.deleteClips([path]).then(lib.onClipsChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't delete that"), body: errText(e) }));
   const [source, setSource] = useState<"all" | "today" | "favorites" | "imported">("all");
   const add = async () => {
@@ -1502,9 +1559,20 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
       toasts.push({ kind: "error", title: tr("Couldn't import that"), body: errText(e) });
     }
   };
+  /** Game folder to show ("*": all), like the Library's game filter. */
+  const [game, setGame] = useState("*");
+  const games = useMemo(() => {
+    const counts = new Map<string, number>();
+    clips?.forEach((c) => counts.set(c.folder, (counts.get(c.folder) ?? 0) + 1));
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [clips]);
+  // A game whose clips are all gone (deleted, renamed folder) falls back to all.
+  useEffect(() => {
+    if (game !== "*" && clips && !games.some(([f]) => f === game)) setGame("*");
+  }, [games, game, clips]);
   const today = new Date().setHours(0, 0, 0, 0);
-  const shownClips = source === "imported" ? [] : (clips ?? []).filter((c) => (source === "today" ? c.modified >= today : source === "favorites" ? c.favorite : true)).filter((c) => !q || c.name.toLowerCase().includes(q) || c.folder.toLowerCase().includes(q)).sort((a, b) => b.modified - a.modified);
-  const pagedClips = usePaged(shownClips, 60, `${source}|${q}`);
+  const shownClips = source === "imported" ? [] : (clips ?? []).filter((c) => (game === "*" || c.folder === game) && (source === "today" ? c.modified >= today : source === "favorites" ? c.favorite : true)).filter((c) => !q || c.name.toLowerCase().includes(q) || c.folder.toLowerCase().includes(q)).sort((a, b) => b.modified - a.modified);
+  const pagedClips = usePaged(shownClips, 60, `${source}|${game}|${q}`);
   const shownMedia = source === "all" || source === "imported" ? (media ?? []).filter((m) => !q || m.name.toLowerCase().includes(q)) : [];
   return (
     <>
@@ -1516,19 +1584,52 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
         </div>
         <button className="icon-btn" onClick={add} title={tr("Import images or videos (Klipno keeps a copy)")}><Icon name="plus" size={15} /></button>
       </div>
+      {source !== "imported" && games.length > 1 && (
+        <div className="bin-filter">
+          <Select value={game} onChange={(e) => setGame(e.target.value)} className={`grow ${game !== "*" ? "active" : ""}`} aria-label={tr("Game")}>
+            <option value="*">{tr("All games")}</option>
+            {games.map(([f, n]) => (
+              <option key={f} value={f}>{(f || tr("Unsorted")) + ` (${n})`}</option>
+            ))}
+          </Select>
+        </div>
+      )}
       <div className="media-grid">
         {clips === null && <div className="muted small"><span className="spinner" /> {tr("Loading…")}</div>}
         {clips && !shownClips.length && !shownMedia.length && <div className="muted small bin-empty">{q ? tr("Nothing matches.") : source === "imported" ? tr("Nothing imported yet: + adds images and videos.") : tr("No clips here.")}</div>}
         {shownMedia.map((m) => {
           const remove = () => api.removeMedia(m.path).then(onChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't remove that"), body: errText(e) }));
-          return <MediaCard key={m.path} path={m.path} title={m.name} kind="media" missing={lib.missing.has(m.path)} onRemove={remove} onMenu={(e) => cardMenu(e, m.path, m.name, undefined, remove)} />;
+          return <MediaCard key={m.path} path={m.path} title={m.name} kind="media" missing={lib.missing.has(m.path)} onRemove={remove} onWatch={isImage(m.path) ? undefined : () => setWatching(m.path)} onMenu={(e) => cardMenu(e, m.path, m.name, undefined, remove)} />;
         })}
         {pagedClips.shown.map((c) => (
-          <MediaCard key={c.path} path={c.path} title={clipTitle(c)} clip={c} kind="clip" missing={lib.missing.has(c.path)} onMenu={(e) => cardMenu(e, c.path, clipTitle(c), c, () => deleteClip(c.path))} />
+          <MediaCard key={c.path} path={c.path} title={clipTitle(c)} clip={c} kind="clip" missing={lib.missing.has(c.path)} onWatch={() => setWatching(c.path)} onMenu={(e) => cardMenu(e, c.path, clipTitle(c), c, () => deleteClip(c.path))} />
         ))}
         {pagedClips.more && <div ref={pagedClips.sentinel} className="load-more" />}
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} entries={menu.entries} onClose={() => setMenu(null)} />}
+      {(() => {
+        // Same player as the Library; arrows step through the cards shown here.
+        const list = [...shownMedia.filter((m) => !isImage(m.path)).map((m): [Clip, boolean] => [{ path: m.path, name: m.name, folder: "", size: 0, modified: 0, favorite: false, linked: false }, true]), ...shownClips.map((c): [Clip, boolean] => [c, false])];
+        const i = list.findIndex(([c]) => c.path === watching);
+        if (i < 0) return null;
+        const [clip, imported] = list[i];
+        return createPortal(
+          <Player
+            clip={clip}
+            imported={imported}
+            editAs={{ label: tr("Add at the playhead"), icon: "plus", title: tr("Add at the playhead (E)") }}
+            onEdit={() => (lib.onAdd("video", clip.path), setWatching(null))}
+            onClose={() => setWatching(null)}
+            onPrev={i > 0 ? () => setWatching(list[i - 1][0].path) : undefined}
+            onNext={i < list.length - 1 ? () => setWatching(list[i + 1][0].path) : undefined}
+            onRenamed={(c) => (setWatching(c.path), lib.onClipsChanged())}
+            onChanged={lib.onClipsChanged}
+            onDeleted={() => (setWatching(list[i + 1]?.[0].path ?? list[i - 1]?.[0].path ?? null), lib.onClipsChanged())}
+            toasts={toasts}
+          />,
+          document.body,
+        );
+      })()}
     </>
   );
 }
@@ -1537,7 +1638,7 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
  * A clip or imported file, all the same size: thumbnail with length and resolution, title, file
  * size and date. Move the pointer across the picture to scrub through it.
  */
-function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { path: string; title: string; clip?: Clip; kind: "clip" | "media"; missing?: boolean; onRemove?: () => void; onMenu: (e: React.MouseEvent) => void }) {
+function MediaCard({ path, title, clip, kind, missing, onRemove, onWatch, onMenu }: { path: string; title: string; clip?: Clip; kind: "clip" | "media"; missing?: boolean; onRemove?: () => void; onWatch?: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const image = isImage(path);
   const [meta, setMeta] = useState<ClipMeta | null>(null);
   // Thumbnails and details load once the card scrolls into view, not for the whole library at once.
@@ -1566,7 +1667,7 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { pat
   const res = info && info.height > 0 ? `${info.height}p${info.fps >= 50 ? Math.round(info.fps) : ""}` : null;
   const when = clip ? new Date(clip.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : tr("Imported");
   return (
-    <div ref={root} className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} title={`${title}\n${missing ? tr("Missing: the file isn't there anymore") : tr("Drag onto a track · move across the picture to preview · right-click for more")}`}>
+    <div ref={root} className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} onDoubleClick={() => !missing && onWatch && (setScrub(null), onWatch())} title={`${title}\n${missing ? tr("Missing: the file isn't there anymore") : tr("Drag onto a track · double-click to watch · move across the picture to preview · right-click for more")}`}>
       <div
         className="media-thumb"
         onMouseMove={(e) => {
@@ -1582,6 +1683,20 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { pat
         <span className="duration">{image ? (path.toLowerCase().endsWith(".gif") ? "GIF" : tr("Image")) : info ? fmtTime(scrub !== null ? scrub * info.duration : info.duration) : ""}</span>
         {res && <span className="res">{res}</span>}
         {missing && <span className="missing-tag big">{tr("Missing")}</span>}
+        {!missing && onWatch && (
+          <button
+            className="media-watch"
+            title={tr("Watch")}
+            aria-label={tr("Watch")}
+            onClick={(e) => {
+              e.stopPropagation();
+              setScrub(null);
+              onWatch();
+            }}
+          >
+            <Icon name="play" size={14} />
+          </button>
+        )}
         {onRemove && !missing && (
           <button
             className="bin-remove"
@@ -1603,6 +1718,34 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onMenu }: { pat
   );
 }
 
+/** Asks for a folder of sounds and adds it to the library. */
+async function addSoundFolder(toasts: ToastApi, onChanged: () => void) {
+  const d = await open({ directory: true });
+  if (typeof d !== "string") return;
+  try {
+    await api.addSoundFolder(d);
+    onChanged();
+  } catch (e) {
+    toasts.push({ kind: "error", title: tr("Couldn't add that folder"), body: errText(e) });
+  }
+}
+
+/** Asks for sound files and copies them into Klipno. Returns the copies' paths. */
+async function importSounds(toasts: ToastApi, onChanged: () => void) {
+  const f = await open({ multiple: true, filters: [{ name: tr("Audio"), extensions: AUDIO_EXTS }] });
+  const paths = Array.isArray(f) ? f : typeof f === "string" ? [f] : [];
+  const done: string[] = [];
+  for (const p of paths) {
+    try {
+      done.push(await api.importMusic(p));
+    } catch (e) {
+      toasts.push({ kind: "error", title: tr("Couldn't import that"), body: errText(e) });
+    }
+  }
+  if (paths.length) onChanged();
+  return done;
+}
+
 function SoundsTab({ sounds, folders, q, onChanged, toasts, lib }: { sounds: LibraryFile[] | null; folders: string[]; q: string; onChanged: () => void; toasts: ToastApi; lib: LibraryActions }) {
   const confirm = useConfirm();
   const [playing, setPlaying] = useState<string | null>(null);
@@ -1610,28 +1753,8 @@ function SoundsTab({ sounds, folders, q, onChanged, toasts, lib }: { sounds: Lib
   const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
   const audio = useRef<HTMLAudioElement>(null);
   useEffect(() => () => audio.current?.pause(), []);
-  const addFolder = async () => {
-    const d = await open({ directory: true });
-    if (typeof d !== "string") return;
-    try {
-      await api.addSoundFolder(d);
-      onChanged();
-    } catch (e) {
-      toasts.push({ kind: "error", title: tr("Couldn't add that folder"), body: errText(e) });
-    }
-  };
-  const importFile = async () => {
-    const f = await open({ multiple: true, filters: [{ name: tr("Audio"), extensions: AUDIO_EXTS }] });
-    const paths = Array.isArray(f) ? f : typeof f === "string" ? [f] : [];
-    for (const p of paths) {
-      try {
-        await api.importMusic(p);
-      } catch (e) {
-        toasts.push({ kind: "error", title: tr("Couldn't import that"), body: errText(e) });
-      }
-    }
-    if (paths.length) onChanged();
-  };
+  const addFolder = () => addSoundFolder(toasts, onChanged);
+  const importFile = () => importSounds(toasts, onChanged);
   const stop = () => {
     audio.current?.pause();
     setPlaying(null);
@@ -1722,9 +1845,7 @@ function SoundRow({ s, playing, missing, onPlay, onMenu }: { s: LibraryFile; pla
       if (!entries.some((e) => e.isIntersecting)) return;
       io.disconnect();
       Promise.all([mediaDuration(s.path), api.audioPeaks(s.path).catch(() => [] as number[])]).then(([d, pk]) => {
-        // 40 bars, each the loudest moment in its slice.
-        const n = 40;
-        const bars = pk.length ? Array.from({ length: n }, (_, k) => Math.max(...pk.slice(Math.floor((k * pk.length) / n), Math.max(Math.floor((k * pk.length) / n) + 1, Math.floor(((k + 1) * pk.length) / n))))) : [];
+        const bars = waveBars(pk, 40);
         setInfo({ duration: d === Infinity ? 0 : d, bars });
       }, () => {});
     }, { rootMargin: "120px" });
@@ -3448,6 +3569,7 @@ function Timeline(p: TimelineProps) {
       moving={movingKeys.has(`${list}:${i}`) || (!!live?.copy && i >= p.project[list].length)}
       fxTarget={list === "video" && dropAt?.fx === i}
       missing={!!m.file && p.missing.has(m.file)}
+      peaks={list === "audio" ? p.peaks.get(m.file) : undefined}
     />
   );
 
@@ -3673,8 +3795,15 @@ function useThumb(path: string, clip?: Clip, skip?: boolean) {
   return skip ? null : thumb;
 }
 
-function TlItem({ list, index, item, clip, name, left, width, scale, selected, moving, fxTarget, missing }: { list: ListKey; index: number; item: Media; clip?: Clip; name: string; left: number; width: number; scale: number; selected: boolean; moving: boolean; fxTarget?: boolean; missing?: boolean }) {
+function TlItem({ list, index, item, clip, name, left, width, scale, selected, moving, fxTarget, missing, peaks }: { list: ListKey; index: number; item: Media; clip?: Clip; name: string; left: number; width: number; scale: number; selected: boolean; moving: boolean; fxTarget?: boolean; missing?: boolean; peaks?: number[] }) {
   const v = item as VideoItem;
+  // The used part of the sound as one bar every ~3 px (one path, so long songs stay cheap).
+  const barCount = Math.max(1, Math.floor(width / 3));
+  const wave = useMemo(() => {
+    const part = peaks?.slice(Math.floor(item.start * PEAK_RATE), Math.ceil(item.end * PEAK_RATE)) ?? [];
+    const bars = waveBars(part, Math.min(barCount, part.length));
+    return bars.length ? { n: bars.length, d: bars.map((b, k) => `M${k + 0.5} ${50 - b * 48}V${50 + b * 48}`).join("") } : null;
+  }, [peaks, item.start, item.end, barCount]);
   const thumb = useThumb(item.file, clip, list === "audio" || !!v.text);
   const fx = (v.effects ?? []).filter((e) => e.type !== "text").length;
   const keys = keyTimes(item);
@@ -3691,6 +3820,11 @@ function TlItem({ list, index, item, clip, name, left, width, scale, selected, m
       style={{ left, width, backgroundImage: thumb ? `url("${fileUrl(thumb)}")` : undefined }}
       title={missing ? tr("{name}: the file is missing (moved or deleted). Right-click to find it.", { name }) : tr("{name} · {time} · double-click for volume and effects", { name, time: fmtTime(len(item), true) })}
     >
+      {wave && (
+        <svg className="tl-wave" viewBox={`0 0 ${wave.n} 100`} preserveAspectRatio="none" aria-hidden>
+          <path d={wave.d} />
+        </svg>
+      )}
       <span className="tl-label">
         {list === "audio" && <Icon name={item.volume === 0 ? "mute" : "volume"} size={11} />}
         {v.text && <Icon name="edit" size={11} />} {name} · {fmtTime(len(item))}
@@ -3720,17 +3854,44 @@ function TlItem({ list, index, item, clip, name, left, width, scale, selected, m
 
 // ---------------------------------------------------------------- auto montage
 
+/** A pickable clip in Auto-edit: thumbnail (loaded once it scrolls into view), title and time. */
+const AutoClip = memo(function AutoClip({ clip, on, onToggle }: { clip: Clip; on: boolean; onToggle: (path: string) => void }) {
+  const root = useRef<HTMLLabelElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = root.current;
+    if (!el || seen) return;
+    const io = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && setSeen(true), { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [seen]);
+  const thumb = useThumb(clip.path, clip, !seen);
+  return (
+    <label ref={root} className={`auto-clip ${on ? "on" : ""}`} title={clipTitle(clip)}>
+      <div className="auto-clip-thumb">
+        {thumb ? <img src={fileUrl(thumb)} alt="" draggable={false} /> : <span className="thumb-skeleton" />}
+        <input type="checkbox" checked={on} onChange={() => onToggle(clip.path)} />
+      </div>
+      <span>{clipTitle(clip)}</span>
+      <small>{new Date(clip.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</small>
+    </label>
+  );
+});
+
 function AutoMontage(props: {
   initial: string[];
   clips: Clip[] | null;
   sounds: LibraryFile[] | null;
   hasEdit: boolean;
+  onSoundsChanged: () => void;
   onClose: () => void;
-  /** An auto montage's sequence (the editor places it with `migrate`). */
-  onCreated: (p: unknown) => void;
+  /** An auto montage's sequence (the editor places it with `migrate`), as a new edit or over the current one. False if it didn't go through. */
+  onCreated: (p: unknown, mode: "new" | "replace") => Promise<boolean>;
   toasts: ToastApi;
 }) {
   const confirm = useConfirm();
+  /** The keep-or-replace question is open: Esc belongs to it, not to this dialog. */
+  const asking = useRef(false);
   const [picked, setPicked] = useState<string[]>(() => {
     if (props.initial.length) return props.initial;
     const start = new Date().setHours(0, 0, 0, 0);
@@ -3745,12 +3906,14 @@ function AutoMontage(props: {
   const [subtitle, setSubtitle] = useState(() => new Date().toLocaleDateString(lang(), { weekday: "long", month: "long", day: "numeric" }));
   const [gameAudio, setGameAudio] = useState(true);
   const [busy, setBusy] = useState<{ pct: number; label: string } | null>(null);
+  /** Which step is showing: 0 clips, 1 music, 2 style. */
+  const [step, setStep] = useState(0);
   const [playing, setPlaying] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement>(null);
   useEffect(() => () => audio.current?.pause(), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
+      if (e.key === "Escape" && !busy && !asking.current) {
         e.stopPropagation();
         props.onClose();
       }
@@ -3758,10 +3921,24 @@ function AutoMontage(props: {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   });
+  const [game, setGame] = useState("*");
+  const [clipQuery, setClipQuery] = useState("");
+  const games = useMemo(() => {
+    const counts = new Map<string, number>();
+    props.clips?.forEach((c) => counts.set(c.folder, (counts.get(c.folder) ?? 0) + 1));
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [props.clips]);
   const shown = useMemo(() => {
     const start = new Date().setHours(0, 0, 0, 0);
-    return (props.clips ?? []).filter((c) => (source === "today" ? c.modified >= start : source === "favorites" ? c.favorite : true)).sort((a, b) => b.modified - a.modified);
-  }, [props.clips, source]);
+    const q = clipQuery.trim().toLowerCase();
+    return (props.clips ?? [])
+      .filter((c) => (source === "today" ? c.modified >= start : source === "favorites" ? c.favorite : true) && (game === "*" || c.folder === game) && (!q || c.name.toLowerCase().includes(q) || c.folder.toLowerCase().includes(q)))
+      .sort((a, b) => b.modified - a.modified);
+  }, [props.clips, source, game, clipQuery]);
+  // Thousands of clips: draw a page at a time as you scroll, and look picks up in a Set.
+  const paged = usePaged(shown, 60, `${source}|${game}|${clipQuery}`);
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  const toggle = useCallback((path: string) => setPicked((p) => (p.includes(path) ? p.filter((x) => x !== path) : [...p, path])), []);
   const songs = (props.sounds ?? []).filter((s) => !songQuery.trim() || s.name.toLowerCase().includes(songQuery.trim().toLowerCase()));
 
   const preview = (s: LibraryFile) => {
@@ -3774,17 +3951,29 @@ function AutoMontage(props: {
     a.src = fileUrl(s.path);
     a.play().then(() => setPlaying(s.path), () => setPlaying(null));
   };
+  const importSong = async () => {
+    const [p] = await importSounds(props.toasts, props.onSoundsChanged);
+    if (p) setMusic(p);
+  };
   const create = async () => {
-    if (props.hasEdit && !(await confirm({ title: tr("Replace your current edit?"), body: tr("Auto-edit replaces what's on the timeline. You can undo this."), confirmLabel: tr("Replace") }))) return;
+    let mode: "new" | "replace" = "replace";
+    if (props.hasEdit) {
+      asking.current = true;
+      const c = await confirm({ title: tr("Keep your current edit?"), body: tr("Save it and put the montage in a new edit, or replace what's on the timeline (you can undo that)."), confirmLabel: tr("Save and start new"), altLabel: tr("Replace this edit") });
+      asking.current = false;
+      if (!c) return;
+      mode = c === true ? "new" : "replace";
+    }
     audio.current?.pause();
     setPlaying(null);
     setBusy({ pct: 0, label: mark("Starting…") });
     const un = await listen<{ pct: number; label: string }>("edit-progress", (e) => setBusy(e.payload));
     try {
-      const time = (p: string) => props.clips?.find((c) => c.path === p)?.modified ?? 0;
+      const when = new Map(props.clips?.map((c) => [c.path, c.modified]));
+      const time = (p: string) => when.get(p) ?? 0;
       const ordered = [...picked].sort((a, b) => time(a) - time(b));
       const p = await api.autoMontage({ clips: ordered, music, beatsPerClip: pace, gameAudio, title: withTitle ? { text: title, subtitle, duration: 0 } : null, accent: "" });
-      props.onCreated(p);
+      if (!(await props.onCreated(p, mode))) setBusy(null);
     } catch (e) {
       props.toasts.push({ kind: "error", title: tr("Couldn't make the montage"), body: errText(e) });
       setBusy(null);
@@ -3792,6 +3981,18 @@ function AutoMontage(props: {
       un();
     }
   };
+
+  const STEPS = [mark("Clips"), mark("Music"), mark("Style")];
+  const canNext = step > 0 || picked.length >= 2;
+  const goTo = (k: number) => {
+    // Leaving the music step stops the preview.
+    if (k !== 1) {
+      audio.current?.pause();
+      setPlaying(null);
+    }
+    setStep(k);
+  };
+  const song = props.sounds?.find((x) => x.path === music);
 
   return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && props.onClose()}>
@@ -3804,82 +4005,130 @@ function AutoMontage(props: {
           </div>
           <button className="icon-btn" onClick={props.onClose} disabled={!!busy} aria-label={tr("Close")}><Icon name="x" size={18} /></button>
         </div>
-        <div className="auto-cols">
-          <section>
-            <div className="insp-row">
-              <h4>1 · {tr("Clips")} ({picked.length})</h4>
-              <div className="seg">
-                {(["today", "favorites", "all"] as const).map((s) => (
-                  <button key={s} className={source === s ? "on" : ""} onClick={() => setSource(s)}>{s === "today" ? tr("Today") : s === "favorites" ? tr("Favorites") : tr("All")}</button>
-                ))}
+        <ol className="auto-steps">
+          {STEPS.map((label, k) => (
+            <li key={label}>
+              {/* Steps you've reached are clickable; later ones need the clips picked first. */}
+              <button className={`${k === step ? "on" : ""} ${k < step ? "done" : ""}`} onClick={() => goTo(k)} disabled={!!busy || (k > 0 && picked.length < 2)} aria-current={k === step ? "step" : undefined}>
+                <span className="auto-step-n">{k < step ? <Icon name="check" size={12} /> : k + 1}</span> {tr(label)}
+              </button>
+            </li>
+          ))}
+        </ol>
+
+        <section className="auto-step">
+          {step === 0 && (
+            <>
+              <div className="insp-row">
+                <h4>{tr("Pick the clips to use")} ({picked.length})</h4>
+                <div className="seg">
+                  {(["today", "favorites", "all"] as const).map((s) => (
+                    <button key={s} className={source === s ? "on" : ""} onClick={() => setSource(s)}>{s === "today" ? tr("Today") : s === "favorites" ? tr("Favorites") : tr("All")}</button>
+                  ))}
+                </div>
               </div>
-            </div>
-            <div className="auto-clips">
-              {!shown.length && <span className="muted small">{tr("No clips here.")}</span>}
-              {shown.map((c) => {
-                const on = picked.includes(c.path);
-                return (
-                  <label key={c.path} className={`auto-clip ${on ? "on" : ""}`}>
-                    <input type="checkbox" checked={on} onChange={() => setPicked((p) => (on ? p.filter((x) => x !== c.path) : [...p, c.path]))} />
-                    <span>{clipTitle(c)}</span>
-                    <small>{new Date(c.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</small>
-                  </label>
-                );
-              })}
-            </div>
-          </section>
-          <section>
-            <h4>2 · {tr("Music")}</h4>
-            <label className="search bin-search">
-              <Icon name="search" />
-              <input placeholder={tr("Search your sounds")} value={songQuery} onChange={(e) => setSongQuery(e.target.value)} />
-            </label>
-            <div className="tracks">
-              <div className={`track ${music === "" ? "on" : ""}`}>
-                <span className="icon-btn" aria-hidden><Icon name="mute" /></span>
-                <button className="track-pick" onClick={() => setMusic("")} aria-pressed={music === ""}>
-                  <strong>{tr("No music")}</strong>
-                  <small>{tr("Clips keep their own sound")}</small>
-                </button>
+              <div className="row">
+                <label className="search bin-search grow">
+                  <Icon name="search" />
+                  <input placeholder={tr("Search clips or games")} value={clipQuery} onChange={(e) => setClipQuery(e.target.value)} />
+                </label>
+                {games.length > 1 && (
+                  <Select value={game} onChange={(e) => setGame(e.target.value)} className={game !== "*" ? "active" : ""} aria-label={tr("Game")}>
+                    <option value="*">{tr("All games")}</option>
+                    {games.map(([f, n]) => (
+                      <option key={f} value={f}>{(f || tr("Unsorted")) + ` (${n})`}</option>
+                    ))}
+                  </Select>
+                )}
               </div>
-              {songs.map((s) => (
-                <div key={s.path} className={`track ${music === s.path ? "on" : ""}`}>
-                  <button className="icon-btn" onClick={() => preview(s)} aria-label={playing === s.path ? tr("Stop preview") : tr("Preview")}><Icon name={playing === s.path ? "pause" : "play"} /></button>
-                  <button className="track-pick" onClick={() => setMusic(s.path)} aria-pressed={music === s.path}>
-                    <strong>{s.name}</strong>
-                    <small>{s.folder === "Imported" ? tr("Imported") : s.folder}</small>
+              <div className="row">
+                <button className="btn ghost small" onClick={() => setPicked((p) => [...new Set([...p, ...shown.map((c) => c.path)])])} disabled={!shown.length}>{tr("Select all ({n})", { n: shown.length })}</button>
+                <button className="btn ghost small" onClick={() => setPicked([])} disabled={!picked.length}>{tr("Clear")}</button>
+              </div>
+              <div className="auto-clips">
+                {!shown.length && <span className="muted small">{tr("No clips here.")}</span>}
+                {paged.shown.map((c) => <AutoClip key={c.path} clip={c} on={pickedSet.has(c.path)} onToggle={toggle} />)}
+                {paged.more && <div ref={paged.sentinel} className="load-more" />}
+              </div>
+            </>
+          )}
+
+          {step === 1 && (
+            <>
+              <div className="insp-row">
+                <h4>{tr("Pick a song")}</h4>
+                <div className="row">
+                  <button className="btn small" onClick={importSong} title={tr("Copy sound files into Klipno")}><Icon name="plus" size={14} /> {tr("Import")}</button>
+                  <button className="btn small" onClick={() => addSoundFolder(props.toasts, props.onSoundsChanged)} title={tr("Use a folder of music or sound effects (it's read, never changed)")}><Icon name="folder" size={14} /> {tr("Add folder")}</button>
+                </div>
+              </div>
+              <label className="search bin-search">
+                <Icon name="search" />
+                <input placeholder={tr("Search your sounds")} value={songQuery} onChange={(e) => setSongQuery(e.target.value)} />
+              </label>
+              <div className="tracks">
+                <div className={`track ${music === "" ? "on" : ""}`}>
+                  <span className="icon-btn" aria-hidden><Icon name="mute" /></span>
+                  <button className="track-pick" onClick={() => setMusic("")} aria-pressed={music === ""}>
+                    <strong>{tr("No music")}</strong>
+                    <small>{tr("Clips keep their own sound")}</small>
                   </button>
                 </div>
-              ))}
-              {props.sounds?.length === 0 && <span className="muted small">{tr("Add a folder with your music in the editor's Sounds tab.")}</span>}
-            </div>
-            <h4>3 · {tr("Style")}</h4>
-            <div className="insp-row">
-              <span className="muted small">{tr("Pace")}</span>
-              <div className="seg">
-                {[[0, mark("Auto")], [2, mark("Fast")], [4, mark("Normal")], [8, mark("Chill")]].map(([v, l]) => (
-                  <button key={v} className={pace === v ? "on" : ""} onClick={() => setPace(v as number)}>{tr(l as string)}</button>
+                {songs.map((s) => (
+                  <div key={s.path} className={`track ${music === s.path ? "on" : ""}`}>
+                    <button className="icon-btn" onClick={() => preview(s)} aria-label={playing === s.path ? tr("Stop preview") : tr("Preview")}><Icon name={playing === s.path ? "pause" : "play"} /></button>
+                    <button className="track-pick" onClick={() => setMusic(s.path)} aria-pressed={music === s.path}>
+                      <strong>{s.name}</strong>
+                      <small>{s.folder === "Imported" ? tr("Imported") : s.folder}</small>
+                    </button>
+                  </div>
                 ))}
+                {props.sounds?.length === 0 && <span className="muted small">{tr("No sounds yet. Import files or add a folder of music and sound effects.")}</span>}
               </div>
-            </div>
-            <div className="insp-row">
-              <span className="muted small">{tr("Title card")}</span>
-              <button role="switch" aria-checked={withTitle} className={`toggle ${withTitle ? "on" : ""}`} onClick={() => setWithTitle(!withTitle)}><span /></button>
-            </div>
-            {withTitle && (
-              <div className="row">
-                <input className="grow" value={title} maxLength={60} onChange={(e) => setTitle(e.target.value)} placeholder={tr("Title")} />
-                <input className="grow" value={subtitle} maxLength={80} onChange={(e) => setSubtitle(e.target.value)} placeholder={tr("Subtitle")} />
-              </div>
-            )}
-            {music && (
+            </>
+          )}
+
+          {step === 2 && (
+            <>
+              <h4>{tr("Choose the style")}</h4>
               <div className="insp-row">
-                <span className="muted small">{tr("Keep clip sound under the music")}</span>
-                <button role="switch" aria-checked={gameAudio} className={`toggle ${gameAudio ? "on" : ""}`} onClick={() => setGameAudio(!gameAudio)}><span /></button>
+                <span className="muted small">{tr("Pace")}</span>
+                <div className="seg">
+                  {[[0, mark("Auto")], [2, mark("Fast")], [4, mark("Normal")], [8, mark("Chill")]].map(([v, l]) => (
+                    <button key={v} className={pace === v ? "on" : ""} onClick={() => setPace(v as number)}>{tr(l as string)}</button>
+                  ))}
+                </div>
               </div>
-            )}
-          </section>
-        </div>
+              <div className="insp-row">
+                <span className="muted small">{tr("Title card")}</span>
+                <button role="switch" aria-checked={withTitle} className={`toggle ${withTitle ? "on" : ""}`} onClick={() => setWithTitle(!withTitle)}><span /></button>
+              </div>
+              {withTitle && (
+                <div className="row">
+                  <input className="grow" value={title} maxLength={60} onChange={(e) => setTitle(e.target.value)} placeholder={tr("Title")} />
+                  <input className="grow" value={subtitle} maxLength={80} onChange={(e) => setSubtitle(e.target.value)} placeholder={tr("Subtitle")} />
+                </div>
+              )}
+              {music && (
+                <div className="insp-row">
+                  <span className="muted small">{tr("Keep clip sound under the music")}</span>
+                  <button role="switch" aria-checked={gameAudio} className={`toggle ${gameAudio ? "on" : ""}`} onClick={() => setGameAudio(!gameAudio)}><span /></button>
+                </div>
+              )}
+              <dl className="confirm-details auto-summary">
+                <div>
+                  <dt>{tr("Clips")}</dt>
+                  <dd>{picked.length}</dd>
+                </div>
+                <div>
+                  <dt>{tr("Music")}</dt>
+                  <dd>{song ? song.name : tr("No music")}</dd>
+                </div>
+              </dl>
+            </>
+          )}
+        </section>
+
         <div className="modal-actions">
           {busy ? (
             <div className="progress grow">
@@ -3890,7 +4139,13 @@ function AutoMontage(props: {
           ) : (
             <>
               <button className="btn ghost" onClick={props.onClose}>{tr("Cancel")}</button>
-              <button className="btn primary" onClick={create} disabled={picked.length < 2}><Icon name="wand" /> {picked.length < 2 ? tr("Pick at least 2 clips") : tr("Create montage")}</button>
+              <div className="spacer" />
+              {step > 0 && <button className="btn" onClick={() => goTo(step - 1)}><Icon name="back" size={14} /> {tr("Back")}</button>}
+              {step < STEPS.length - 1 ? (
+                <button className="btn primary" onClick={() => goTo(step + 1)} disabled={!canNext}>{canNext ? tr("Next") : tr("Pick at least 2 clips")} <Icon name="chevronRight" size={14} /></button>
+              ) : (
+                <button className="btn primary" onClick={create} disabled={picked.length < 2}><Icon name="wand" /> {tr("Generate")}</button>
+              )}
             </>
           )}
         </div>

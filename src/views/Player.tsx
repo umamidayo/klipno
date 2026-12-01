@@ -20,11 +20,15 @@ interface Props {
   onDeleted: () => void;
   /** Something about the clip changed (e.g. its favorite star). */
   onChanged: () => void;
+  /** Replaces the Edit button (still the E key): e.g. the editor's "Add at the playhead". */
+  editAs?: { label: string; icon: string; title: string };
+  /** An imported file, not a recorded clip: no rename, favorite or delete. */
+  imported?: boolean;
   toasts: ToastApi;
 }
 
 /** Clip viewer shown over the library. Click outside the card (or Esc) to close. */
-export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNext, onRenamed, onDeleted, onChanged, toasts }: Props) {
+export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNext, onRenamed, onDeleted, onChanged, editAs, imported, toasts }: Props) {
   const confirm = useConfirm();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [meta, setMeta] = useState<ClipMeta | null>(null);
@@ -97,7 +101,8 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
       else if (k === "f") toggleFullscreen();
       else if (k === "e" && !fullscreen) onEdit();
       else if (k === "escape") fullscreen ? toggleFullscreen() : onClose();
-      else return;
+      // Other keys go nowhere: the viewer covers the screen, so the editor's S, Delete… mustn't act behind it.
+      else return e.stopPropagation();
       e.stopPropagation();
       poke();
     };
@@ -158,7 +163,9 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
         {!fullscreen && (
           <div className="lb-head">
             <div className="player-title">
-              {renaming ? (
+              {imported ? (
+                <span className="card-title big"><span>{clipTitle(clip)}</span></span>
+              ) : renaming ? (
                 <input
                   className="rename"
                   autoFocus
@@ -179,11 +186,12 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
               )}
               <span className="muted">
                 {clip.folder && clip.folder !== clipTitle(clip) && <>{clip.folder} · </>}
-                {new Date(clip.modified).toLocaleString(lang())}
-                {info && <> · {info.width}×{info.height} · {Math.round(info.fps)} fps · {fmtSize(clip.size)}</>}
+                {imported ? t("Imported") : new Date(clip.modified).toLocaleString(lang())}
+                {info && <> · {info.width}×{info.height} · {Math.round(info.fps)} fps · {fmtSize(clip.size || info.size)}</>}
               </span>
             </div>
             <div className="spacer" />
+            {!imported && (
             <button
               className={`icon-btn fav-icon ${clip.favorite ? "is-fav" : ""}`}
               title={clip.favorite ? t("Remove from favorites") : t("Add to favorites")}
@@ -192,10 +200,11 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
             >
               <Icon name="star" />
             </button>
+            )}
             <button className="icon-btn" title={t("Show in folder")} onClick={() => api.showInFolder(clip.path)}><Icon name="folder" /></button>
-            <button className="icon-btn" title={t("Delete")} onClick={doDelete}><Icon name="trash" /></button>
-            <button className="btn primary small" onClick={onEdit} title={t("Edit (E)")}>
-              <Icon name="scissors" /> {t("Edit")}
+            {!imported && <button className="icon-btn" title={t("Delete")} onClick={doDelete}><Icon name="trash" /></button>}
+            <button className="btn primary small" onClick={onEdit} title={editAs?.title ?? t("Edit (E)")}>
+              <Icon name={editAs?.icon ?? "scissors"} /> {editAs?.label ?? t("Edit")}
             </button>
             <button className="icon-btn" onClick={onClose} title={t("Close (Esc)")}><Icon name="x" size={18} /></button>
           </div>

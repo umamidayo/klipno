@@ -17,6 +17,8 @@ interface Props {
   initialOpen?: string;
   /** Opens the montage studio with these clips. */
   onMontage: (clips: string[]) => void;
+  /** Opens the editor with these clips added to the end of the timeline. */
+  onAddToEdit: (clips: string[]) => void;
   toasts: ToastApi;
 }
 
@@ -42,7 +44,7 @@ function loadFilters(): Filters {
   }
 }
 
-export default function Library({ version, status, initialOpen, onMontage, toasts }: Props) {
+export default function Library({ version, status, initialOpen, onMontage, onAddToEdit, toasts }: Props) {
   const [importing, setImporting] = useState(false);
   const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   /** Clip in the quick editor, shown over the library so closing it lands right back here. */
@@ -371,6 +373,9 @@ export default function Library({ version, status, initialOpen, onMontage, toast
         <div className="spacer" />
         <button className="btn ghost small" onClick={selectAll}>{t("Select all ({n})", { n: visible.length })}</button>
         <button className="btn ghost small" onClick={clear}>{t("Clear")}</button>
+        <button className="btn small" title={t("Put the selected clips at the end of the timeline, oldest first")} onClick={() => onAddToEdit(visible.filter((c) => selected.has(c.path)).sort((a, b) => a.modified - b.modified).map((c) => c.path))}>
+          <Icon name="plus" /> {t("Add to edit")}
+        </button>
         <button
           className="btn small"
           disabled={selected.size < 2}

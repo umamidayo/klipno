@@ -1006,7 +1006,7 @@ fn remove_media(app: AppHandle, path: PathBuf) -> CmdResult<()> {
 
 /// Adds a song to the montage music library after checking FFmpeg can read its audio.
 #[tauri::command]
-async fn import_music(app: AppHandle, path: PathBuf) -> CmdResult<()> {
+async fn import_music(app: AppHandle, path: PathBuf) -> CmdResult<PathBuf> {
     let t = tools(&app)?;
     let dir = music_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1018,7 +1018,7 @@ async fn import_music(app: AppHandle, path: PathBuf) -> CmdResult<()> {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "mp3".into());
         let out = clips::unique_path(&dir, if stem.is_empty() { "Song" } else { &stem }, &ext);
         std::fs::copy(&path, &out).map_err(err)?;
-        Ok(())
+        Ok(out)
     })
     .await
     .map_err(err)?
