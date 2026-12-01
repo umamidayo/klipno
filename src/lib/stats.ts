@@ -76,3 +76,22 @@ export function streak(clips: StatClip[], now: number): number {
   }
   return n;
 }
+
+/** Seconds per bin in a clip's key/mouse activity tag (src-tauri/src/activity.rs `BIN`). */
+export const INPUT_BIN = 0.5;
+
+/** The busiest `windowSecs` of a clip's activity tag ("3,0,5,…", presses per bin) as presses per
+ *  minute, and how many seconds before the clip's end that stretch starts (bins are end-aligned).
+ *  null when the tag has no presses. */
+export function peakApm(tag: string, windowSecs = 5): { apm: number; fromEnd: number } | null {
+  const bins = tag.split(",").map(Number).filter((n) => Number.isFinite(n));
+  const w = Math.max(1, Math.round(windowSecs / INPUT_BIN));
+  let best = -1, at = 0, sum = 0;
+  for (let i = 0; i < bins.length; i++) {
+    sum += bins[i] - (i >= w ? bins[i - w] : 0);
+    if (i >= Math.min(w, bins.length) - 1 && sum > best) [best, at] = [sum, Math.max(0, i - w + 1)];
+  }
+  if (best <= 0) return null;
+  const span = Math.min(w, bins.length) * INPUT_BIN;
+  return { apm: Math.round((best / span) * 60), fromEnd: (bins.length - at) * INPUT_BIN };
+}

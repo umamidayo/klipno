@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, CLIP_SOUNDS, ClipSound, errText, RunningApp, SoundFile, fmtSize, Game, micParamsOf, Monitor, prettyHotkey, Settings, Status, UpdateInfo } from "../lib/api";
 import { Icon } from "../components/Icon";
+import { Select } from "../components/Select";
 import { MicTester } from "../components/MicTester";
 import { SoundTrimmer } from "../components/SoundTrimmer";
 import { PatchNotes } from "../components/PatchNotes";
@@ -14,21 +15,53 @@ import type { ToastApi } from "../components/Toasts";
 import { lang, LANGUAGES, t } from "../lib/i18n";
 
 const REPLAY = [15, 30, 60, 120, 300];
+/** Clip length presets as `Seg` options (Settings and the Recording menu). */
+export const replayOptions = () => REPLAY.map((r) => ({ v: r, label: r < 60 ? t("{n}s", { n: r }) : t("{n}m", { n: r / 60 }) }));
 const FPS = [30, 60, 120, 144];
+/** Audio bitrates, best first. 16 kbps and below are mono at a low sample rate (ffmpeg.rs `aac_args`). */
+const AUDIO_QUALITIES = [
+  { v: 320, label: "Ultra · {kbps} kbps" },
+  { v: 192, label: "High · {kbps} kbps (default)" },
+  { v: 128, label: "Medium · {kbps} kbps" },
+  { v: 96, label: "Low · {kbps} kbps" },
+  { v: 64, label: "{kbps} kbps · thin" },
+  { v: 32, label: "{kbps} kbps · muffled" },
+  { v: 16, label: "{kbps} kbps · phone call (mono)" },
+  { v: 8, label: "{kbps} kbps · deep-fried (mono)" },
+];
+/** Output resolutions: YouTube's sizes, largest first. */
 const HEIGHTS = [
   { v: 0, label: "Native" },
-  { v: 1440, label: "1440p" },
+  { v: 2160, label: "4K (2160p)" },
+  { v: 1440, label: "2K (1440p)" },
   { v: 1080, label: "1080p" },
   { v: 720, label: "720p" },
+  { v: 480, label: "480p" },
+  { v: 360, label: "360p" },
+  { v: 240, label: "240p" },
+  { v: 144, label: "144p" },
 ];
 
-/** What each quality level means. Sizes are rough figures for 1080p60 gameplay; busy scenes use more. */
-const QUALITY_INFO: Record<Settings["quality"], { title: string; text: string; mbPerMin: number }> = {
-  low: { title: "Low", text: "Smallest files. Fast motion and fine detail look soft or blocky.", mbPerMin: 45 },
-  medium: { title: "Medium", text: "Good for sharing. Slight softness in fast action.", mbPerMin: 90 },
-  high: { title: "High (recommended)", text: "Looks like the game in almost every scene.", mbPerMin: 150 },
-  ultra: { title: "Ultra", text: "Near-lossless: even fast motion and fine textures stay crisp. About twice the size of High.", mbPerMin: 300 },
+/** Each quality level's bitrate cap at 1080p60 (must match `preset_mbps` in ffmpeg.rs) and what it looks like. */
+const QUALITY_INFO: Record<Settings["quality"], { title: string; text: string; mbps: number }> = {
+  potato: { title: "Potato", text: "Tiny files for slow PCs or storage. Fast motion gets blurry and blocky.", mbps: 4 },
+  low: { title: "Low", text: "Small files. Fast motion and fine detail look soft.", mbps: 8 },
+  medium: { title: "Medium", text: "Good for sharing. Slight softness in fast action.", mbps: 15 },
+  high: { title: "High", text: "Looks like the game in almost every scene.", mbps: 25 },
+  ultra: { title: "Ultra", text: "Movie quality: fast motion and fine textures stay crisp.", mbps: 40 },
 };
+/** MB per minute at most, from a bitrate. */
+const mbPerMin = (mbps: number) => Math.round((mbps * 60) / 8);
+/** A preset's cap at this size and frame rate. Must match `preset_kbps` in ffmpeg.rs. */
+const presetMbps = (q: Settings["quality"], w: number, h: number, fps: number) =>
+  Math.max(0.5, QUALITY_INFO[q].mbps * Math.pow((w * h) / (1920 * 1080), 0.75) * Math.pow(fps / 60, 0.6));
+const fmtMbps = (m: number) => (m < 10 ? m.toFixed(1) : String(Math.round(m)));
+/** Recording size: the chosen display (or the primary, or 1080p) scaled to the output height, if set. */
+function recordSize(s: Settings, monitors: Monitor[]): [number, number] {
+  const m = monitors.find((x) => x.index === s.monitor) ?? monitors.find((x) => x.primary);
+  const [w, h] = m ? [m.width, m.height] : [1920, 1080];
+  return s.outputHeight ? [Math.round((w * s.outputHeight) / h / 2) * 2, s.outputHeight] : [w, h];
+}
 
 type Page = "general" | "appearance" | "video" | "audio" | "games" | "storage" | "about";
 const PAGES: { id: Page; label: string; icon: string }[] = [
@@ -62,6 +95,20 @@ export default function SettingsView({ status, toasts }: { status: Status | null
     if (draft) applyTheme(draft, true);
   }, [draft?.theme, draft?.accent, draft?.customThemes]);
   useEffect(() => () => void (savedRef.current && applyTheme(savedRef.current, true)), []);
+
+  // Clip length and display can also change from the Recording menu: take them, so saving here doesn't undo them.
+  const liveReplay = status?.replaySeconds;
+  useEffect(() => {
+    if (liveReplay === undefined || liveReplay === savedRef.current?.replaySeconds) return;
+    setSaved((s) => s && { ...s, replaySeconds: liveReplay });
+    setDraft((d) => d && { ...d, replaySeconds: liveReplay });
+  }, [liveReplay]);
+  const liveMonitor = status?.monitor;
+  useEffect(() => {
+    if (liveMonitor === undefined || liveMonitor === savedRef.current?.monitor) return;
+    setSaved((s) => s && { ...s, monitor: liveMonitor });
+    setDraft((d) => d && { ...d, monitor: liveMonitor });
+  }, [liveMonitor]);
 
   if (!draft || !saved) return null;
   // Functional update, so several `set` calls in one handler all land.
@@ -170,7 +217,7 @@ function GeneralPage({ draft, set }: PageProps) {
         </Field>
         <Field label="Clip length" hint="How far back each clip goes: pick a preset or type any length from 5 seconds to 10 minutes.">
           <div className="row">
-            <Seg value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} options={REPLAY.map((r) => ({ v: r, label: r < 60 ? t("{n}s", { n: r }) : t("{n}m", { n: r / 60 }) }))} />
+            <Seg value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} options={replayOptions()} />
             <ClipLengthInput value={draft.replaySeconds} onChange={(v) => set("replaySeconds", v)} />
           </div>
         </Field>
@@ -335,6 +382,9 @@ function VideoPage({ draft, set, status }: PageProps) {
   useEffect(() => void api.listMonitors().then(setMonitors), []);
   const backends = status?.backends ?? [];
   const activeBackend = draft.encoder === "auto" ? backends[0] ?? "x264" : draft.encoder;
+  const [rw, rh] = recordSize(draft, monitors);
+  const mbpsOf = (q: Settings["quality"]) => presetMbps(q, rw, rh, draft.fps);
+  const cur = mbpsOf(draft.quality);
 
   return (
     <>
@@ -345,9 +395,13 @@ function VideoPage({ draft, set, status }: PageProps) {
             <div className="set-label">
               <span>{t("Quality")}</span>
               <small>
-                {t("About {mb} MB per minute of 1080p60 gameplay (≈ {clipMb} MB per {secs}s clip).", {
-                  mb: QUALITY_INFO[draft.quality].mbPerMin,
-                  clipMb: Math.round((QUALITY_INFO[draft.quality].mbPerMin * draft.replaySeconds) / 60),
+                {t("At {w}×{h}, {fps} fps: a fixed {mbps} Mbps, at most {mb} MB per minute (≈ {clipMb} MB per {secs}s clip). Changes with resolution and frame rate; a windowed game uses its window size. Higher? Set a custom bitrate under Advanced.", {
+                  w: rw,
+                  h: rh,
+                  fps: draft.fps,
+                  mbps: fmtMbps(cur),
+                  mb: mbPerMin(cur),
+                  clipMb: Math.round((cur * draft.replaySeconds) / 8),
                   secs: draft.replaySeconds,
                 })}
               </small>
@@ -356,25 +410,41 @@ function VideoPage({ draft, set, status }: PageProps) {
               {(Object.keys(QUALITY_INFO) as Settings["quality"][]).map((q) => (
                 <button key={q} role="radio" aria-checked={draft.quality === q} className={`quality-card ${draft.quality === q ? "on" : ""}`} onClick={() => set("quality", q)}>
                   <span className="qc-top">
-                    <strong>{t(QUALITY_INFO[q].title.replace(" (recommended)", ""))}</strong>
-                    {q === "high" && <span className="qc-badge">{t("Recommended")}</span>}
+                    <strong>{t(QUALITY_INFO[q].title)}</strong>
+                    {/* High is what new installs start on (settings.rs). */}
+                    {q === "high" && <span className="qc-badge">{t("Default")}</span>}
                   </span>
                   <span className="qc-text">{t(QUALITY_INFO[q].text)}</span>
-                  <span className="qc-size">~{QUALITY_INFO[q].mbPerMin} MB/min</span>
+                  <span className="qc-size">{fmtMbps(mbpsOf(q))} Mbps · {mbPerMin(mbpsOf(q))} MB/min</span>
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          <Field label="Quality" hint="Using a fixed bitrate instead (see Advanced).">
+          <Field label="Quality" hint="Using a custom bitrate instead (see Advanced).">
             <span className="muted small">{draft.bitrateMbps} Mbps</span>
           </Field>
         )}
         <Field label="Frame rate">
           <Seg value={draft.fps} onChange={(v) => set("fps", v)} options={FPS.map((f) => ({ v: f, label: t("{n} fps", { n: f }) }))} />
         </Field>
-        <Field label="Resolution" hint={draft.outputHeight ? "Scaling down uses some CPU. Native is the most efficient." : "Records at your screen's resolution (most efficient)."}>
-          <Seg value={draft.outputHeight} onChange={(v) => set("outputHeight", v)} options={HEIGHTS.map((h) => ({ v: h.v, label: h.label }))} />
+        <Field
+          label="Resolution"
+          hint={
+            !draft.outputHeight
+              ? "Records at your screen's resolution (most efficient)."
+              : draft.outputHeight === recordSize({ ...draft, outputHeight: 0 }, monitors)[1]
+                ? "Same as your screen, so nothing is scaled."
+                : draft.outputHeight > recordSize({ ...draft, outputHeight: 0 }, monitors)[1]
+                  ? "Bigger than your screen: it's upscaled, which adds no detail and uses some CPU."
+                  : "Scaling down uses some CPU. Native is the most efficient."
+          }
+        >
+          <Select value={draft.outputHeight} onChange={(e) => set("outputHeight", +e.target.value)}>
+            {HEIGHTS.map((h) => (
+              <option key={h.v} value={h.v}>{t(h.label)}</option>
+            ))}
+          </Select>
         </Field>
         <Field label="Show mouse cursor">
           <Toggle value={draft.captureCursor} onChange={(v) => set("captureCursor", v)} />
@@ -389,22 +459,22 @@ function VideoPage({ draft, set, status }: PageProps) {
           <Toggle value={draft.gameCapture === "window"} onChange={(v) => set("gameCapture", v ? "window" : "monitor")} />
         </Field>
         <Field label="Display for Desktop mode">
-          <select value={draft.monitor} onChange={(e) => set("monitor", +e.target.value)}>
+          <Select value={draft.monitor} onChange={(e) => set("monitor", +e.target.value)}>
             {monitors.map((m) => (
               <option key={m.index} value={m.index}>
                 {t(m.primary ? "Display {n} ({w}×{h}), primary" : "Display {n} ({w}×{h})", { n: m.index + 1, w: m.width, h: m.height })}
               </option>
             ))}
             {monitors.length === 0 && <option value={0}>{t("Display {n}", { n: 1 })}</option>}
-          </select>
+          </Select>
         </Field>
-        <Field label="Rate control" hint={draft.rateControl === "quality" ? "Constant quality: file size follows how busy the picture is." : "Target bitrate: fast action uses about this much; quiet scenes use less."}>
+        <Field label="Rate control" hint={draft.rateControl === "quality" ? "The quality preset's fixed bitrate." : "Your own bitrate: fast action uses about this much (briefly up to 1.5×); quiet scenes use less."}>
           <Seg
             value={draft.rateControl}
             onChange={(v) => set("rateControl", v)}
             options={[
-              { v: "quality", label: "Quality" },
-              { v: "bitrate", label: "Bitrate" },
+              { v: "quality", label: "Preset" },
+              { v: "bitrate", label: "Custom bitrate" },
             ]}
           />
         </Field>
@@ -418,13 +488,13 @@ function VideoPage({ draft, set, status }: PageProps) {
           </Field>
         )}
         <Field label="Encoder" hint={backends.length ? t("Your GPU encoder: {list}", { list: backends.map((b) => b.toUpperCase()).join(", ") }) : "No GPU encoder found, so the CPU (x264) is used."}>
-          <select value={draft.encoder} onChange={(e) => set("encoder", e.target.value as Settings["encoder"])}>
+          <Select value={draft.encoder} onChange={(e) => set("encoder", e.target.value as Settings["encoder"])}>
             <option value="auto">{t("Automatic ({encoder})", { encoder: (backends[0] ?? "x264").toUpperCase() })}</option>
             {backends.map((b) => (
               <option key={b} value={b}>{b.toUpperCase()}</option>
             ))}
             <option value="x264">CPU (x264)</option>
-          </select>
+          </Select>
         </Field>
         <Field label="Codec" hint={draft.codec === "h264" ? "Plays everywhere: browsers, phones, video editors." : draft.codec === "av1" ? "Smallest files; needs a recent GPU (RTX 40 / RX 7000 / Arc)." : "Smaller files, but Windows may need the HEVC extension to play them."}>
           <div className="seg">
@@ -462,8 +532,10 @@ function VideoPage({ draft, set, status }: PageProps) {
 
 /** Rough upper bound of the in-memory buffer: video + audio for the replay length plus margin. */
 function bufferMb(s: Settings): number {
-  const videoMbps = s.rateControl === "bitrate" ? s.bitrateMbps : { low: 10, medium: 18, high: 30, ultra: 50 }[s.quality];
-  const audioMbps = ((s.systemAudio ? 1 : 0) + (s.micEnabled ? 1 : 0)) * 0.2;
+  // Native size isn't known here: assume 16:9 at the output height (or 1080p).
+  const h = s.outputHeight || 1080;
+  const videoMbps = s.rateControl === "bitrate" ? s.bitrateMbps * 1.5 : presetMbps(s.quality, (h * 16) / 9, h, s.fps);
+  const audioMbps = ((s.systemAudio ? 1 : 0) + (s.micEnabled ? 1 : 0)) * (s.audioKbps / 1000);
   return Math.round(((videoMbps + audioMbps) * (s.replaySeconds + 6)) / 8 / 10) * 10;
 }
 
@@ -480,28 +552,7 @@ function AudioPage(props: PageProps) {
 
   return (
     <>
-      <PageHeader title="Audio" desc="What you hear in your clips: your game (and anything else your PC plays) and your microphone." />
-      <Section title="Game & system sound">
-        <Field label="Record game sound" hint="Everything your PC plays, including voice chat.">
-          <div className="row">
-            <Toggle value={draft.systemAudio} onChange={(v) => set("systemAudio", v)} />
-            <input type="range" min={0} max={2} step={0.05} value={draft.systemVolume} disabled={!draft.systemAudio} onChange={(e) => set("systemVolume", +e.target.value)} />
-            <span className="value">{Math.round(draft.systemVolume * 100)}%</span>
-          </div>
-        </Field>
-        {draft.systemAudio && (
-          <Field label="Record from" hint="Pick “All outputs” if your game and voice chat play through different devices.">
-            <select value={draft.systemAudioDevice} onChange={(e) => set("systemAudioDevice", e.target.value)}>
-              <option value="">{t("Default output (follows Windows)")}</option>
-              <option value="*">{t("All outputs")}</option>
-              {outputs.map((o) => (
-                <option key={o} value={o}>{o}</option>
-              ))}
-            </select>
-          </Field>
-        )}
-      </Section>
-
+      <PageHeader title="Audio" desc="What you hear in your clips: your microphone and your game (and anything else your PC plays)." />
       <Section title="Microphone">
         <Field label="Record my microphone">
           <div className="row">
@@ -513,22 +564,12 @@ function AudioPage(props: PageProps) {
         {draft.micEnabled && (
           <>
             <Field label="Microphone">
-              <select value={draft.micDevice} onChange={(e) => set("micDevice", e.target.value)}>
+              <Select value={draft.micDevice} onChange={(e) => set("micDevice", e.target.value)}>
                 <option value="">{t("Windows default")}</option>
                 {mics.map((m) => (
                   <option key={m} value={m}>{m}</option>
                 ))}
-              </select>
-            </Field>
-            <Field label="Remove background noise" hint="AI noise removal: fans, keyboard, hum and room noise. Your voice stays.">
-              <Toggle value={draft.micNoiseSuppression} onChange={(v) => set("micNoiseSuppression", v)} />
-            </Field>
-            <Field label="Only record when I speak" hint="A noise gate: your mic stays silent until you're louder than the threshold. Set it with the test below.">
-              <div className="row">
-                <input type="range" min={-70} max={0} step={1} value={draft.micGateThresholdDb} disabled={!draft.micGate} onChange={(e) => set("micGateThresholdDb", +e.target.value)} />
-                <span className="value wide">{draft.micGateThresholdDb} dB</span>
-                <Toggle value={draft.micGate} onChange={(v) => set("micGate", v)} />
-              </div>
+              </Select>
             </Field>
             <Field
               label="Mic keybind"
@@ -555,27 +596,85 @@ function AudioPage(props: PageProps) {
                 </div>
               </Field>
             )}
-            <Field label="Cut low rumble" hint="Removes desk bumps, AC hum and breath pops (below 80 Hz).">
-              <Toggle value={draft.micHighPass} onChange={(v) => set("micHighPass", v)} />
-            </Field>
             <div className="set-field block">
               <MicTester
                 device={draft.micDevice}
                 params={micParamsOf(draft)}
                 mode={draft.micMode}
                 keys={draft.micBinds}
-                unsaved={(["micEnabled", "micDevice", "micMode", "micBinds", "micVolume", "micGate", "micGateThresholdDb", "micNoiseSuppression", "micHighPass"] as const).some((k) => JSON.stringify(draft[k]) !== JSON.stringify(saved[k]))}
+                unsaved={(["micEnabled", "micDevice", "micMode", "micBinds", "micVolume", "micEffects", "micGate", "micGateThresholdDb", "micNoiseSuppression", "micHighPass"] as const).some((k) => JSON.stringify(draft[k]) !== JSON.stringify(saved[k]))}
                 onThreshold={(db) => set("micGateThresholdDb", db)}
               />
             </div>
           </>
         )}
+      </Section>
+
+      <Section title="Game & system sound">
+        <Field label="Record game sound" hint="Everything your PC plays, including voice chat.">
+          <div className="row">
+            <Toggle value={draft.systemAudio} onChange={(v) => set("systemAudio", v)} />
+            <input type="range" min={0} max={2} step={0.05} value={draft.systemVolume} disabled={!draft.systemAudio} onChange={(e) => set("systemVolume", +e.target.value)} />
+            <span className="value">{Math.round(draft.systemVolume * 100)}%</span>
+          </div>
+        </Field>
+        {draft.systemAudio && (
+          <Field label="Record from" hint="Pick “All outputs” if your game and voice chat play through different devices.">
+            <Select value={draft.systemAudioDevice} onChange={(e) => set("systemAudioDevice", e.target.value)}>
+              <option value="">{t("Default output (follows Windows)")}</option>
+              <option value="*">{t("All outputs")}</option>
+              {outputs.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </Select>
+          </Field>
+        )}
+      </Section>
+
+      <NotificationsPage {...props} />
+
+      {/* Less common: fine-tuning how the mic sounds, then file-level audio settings. */}
+      {draft.micEnabled && (
+        <Section title="Mic effects">
+        <Field label="Use mic effects" hint="Noise removal, a noise gate and a rumble filter. Off records your mic as it is.">
+          <Toggle value={draft.micEffects} onChange={(v) => set("micEffects", v)} />
+        </Field>
+        {draft.micEffects && (
+          <>
+          <Field label="Remove background noise" hint="AI noise removal: fans, keyboard, hum and room noise. Your voice stays.">
+            <Toggle value={draft.micNoiseSuppression} onChange={(v) => set("micNoiseSuppression", v)} />
+          </Field>
+          <Field label="Only record when I speak" hint="A noise gate: your mic stays silent until you're louder than the threshold. Set it with the mic test above.">
+            <div className="row">
+              <input type="range" min={-70} max={0} step={1} value={draft.micGateThresholdDb} disabled={!draft.micGate} onChange={(e) => set("micGateThresholdDb", +e.target.value)} />
+              <span className="value wide">{draft.micGateThresholdDb} dB</span>
+              <Toggle value={draft.micGate} onChange={(v) => set("micGate", v)} />
+            </div>
+          </Field>
+          <Field label="Cut low rumble" hint="Removes desk bumps, AC hum and breath pops (below 80 Hz).">
+            <Toggle value={draft.micHighPass} onChange={(v) => set("micHighPass", v)} />
+          </Field>
+          </>
+        )}
+        </Section>
+      )}
+
+      {/* Applies to every track (game, mic and the mix), so not under either. */}
+      <Section title="Audio quality & tracks">
+        <Field
+          label="Audio quality"
+          hint={t(draft.audioKbps <= 16 ? "AAC at {kbps} kbps per track, in mono at a lower sample rate: about {mb} MB per minute. Sound quality drops a lot." : "AAC at {kbps} kbps per track: about {mb} MB per minute. High is clear for game sound and voice; Ultra suits music.", { kbps: draft.audioKbps, mb: ((draft.audioKbps * 60) / 8000).toFixed(1) })}
+        >
+          <Select value={draft.audioKbps} onChange={(e) => set("audioKbps", +e.target.value)}>
+            {AUDIO_QUALITIES.map((q) => (
+              <option key={q.v} value={q.v}>{t(q.label, { kbps: q.v })}</option>
+            ))}
+          </Select>
+        </Field>
         <Field label="Separate audio tracks" hint="Clips always have one track with game + mic mixed (what most players use). Turn this on to also keep game and mic as their own tracks, for video editors.">
           <Toggle value={draft.separateAudioTracks} onChange={(v) => set("separateAudioTracks", v)} />
         </Field>
       </Section>
-
-      <NotificationsPage {...props} />
     </>
   );
 }
@@ -721,14 +820,14 @@ function GamesPage({ toasts }: { toasts: ToastApi }) {
 
   return (
     <>
-      <PageHeader title="Games" desc="Games are found automatically (Steam, Epic, Riot, GOG, EA, Xbox, or anything fullscreen). Switch off anything that isn't a game, or add one that was missed." />
+      <PageHeader title="Games" desc="Games are found automatically (Steam, Epic, Riot, GOG, EA, Xbox, or anything fullscreen). Ignore anything that isn't a game, or add one that was missed." />
       <Section>
         {games.length === 0 && (
           <div className="set-field">
             <span className="muted">{t("No games yet. Launch one and it will show up here.")}</span>
           </div>
         )}
-        {games.map((g) => (
+        {games.filter((g) => g.enabled).map((g) => (
           <div className="set-field game-row" key={g.exe}>
             <div className="set-label">
               <GameName game={g} onRenamed={refresh} />
@@ -737,21 +836,47 @@ function GamesPage({ toasts }: { toasts: ToastApi }) {
               </small>
             </div>
             <div className="set-control">
-              <div className="row">
-                <button className="icon-btn" title={t("Remove from list")} onClick={() => api.removeGame(g.exe).then(refresh)}>
-                  <Icon name="trash" />
-                </button>
-                <Toggle value={g.enabled} onChange={(v) => api.updateGame(g.exe, { enabled: v }).then(refresh)} />
-              </div>
+              <button className="btn ghost small" title={t("Never record this app, even when it runs again")} onClick={() => api.updateGame(g.exe, { enabled: false }).then(refresh)}>
+                <Icon name="eyeOff" size={16} /> {t("Ignore")}
+              </button>
             </div>
           </div>
         ))}
+
         <div className="set-field">
-          <span className="muted small">{t("A removed game is detected again the next time it runs. Switch it off to ignore it for good.")}</span>
           <div className="spacer" />
           <button className="btn ghost" onClick={add}><Icon name="plus" /> {t("Add game")}</button>
         </div>
       </Section>
+
+      {/* Always here but folded away. Ignored apps stay in the list (switched off), which is what
+          keeps them from being detected again. */}
+      <Advanced label={t("Ignored apps ({n})", { n: games.filter((g) => !g.enabled).length })}>
+        {!games.some((g) => !g.enabled) && (
+          <div className="set-field">
+            <span className="muted small">{t("Nothing ignored. Use Ignore on a game above, or in the Recording menu while it's recording. Ignored apps are never recorded, even when they run again.")}</span>
+          </div>
+        )}
+          {games.filter((g) => !g.enabled).map((g) => (
+            <div className="set-field game-row" key={g.exe}>
+              <div className="set-label">
+                <span>{g.name}</span>
+                <small title={g.path}>{g.exe}</small>
+              </div>
+              <div className="set-control">
+                <div className="row">
+                  <button className="icon-btn" title={t("Forget it: if it's a game, it can be detected again")} onClick={() => api.removeGame(g.exe).then(refresh)}>
+                    <Icon name="trash" />
+                  </button>
+                  <button className="btn ghost small" onClick={() => api.updateGame(g.exe, { enabled: true }).then(refresh)}>
+                    <Icon name="eye" size={16} /> {t("Record again")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+      </Advanced>
+
       {picking && <AddGameDialog games={games} onPick={addPath} onBrowse={browse} onClose={() => setPicking(false)} />}
     </>
   );
@@ -973,13 +1098,13 @@ function StoragePage({ draft, set }: PageProps) {
         </Field>
         {draft.autoCleanup && (
           <Field label="Remove clips older than">
-          <select value={draft.maxClipAgeDays} onChange={(e) => set("maxClipAgeDays", +e.target.value)}>
+          <Select value={draft.maxClipAgeDays} onChange={(e) => set("maxClipAgeDays", +e.target.value)}>
             <option value={0}>{t("Never")}</option>
             <option value={7}>{t("1 week")}</option>
             <option value={30}>{t("1 month")}</option>
             <option value={90}>{t("3 months")}</option>
             <option value={365}>{t("1 year")}</option>
-          </select>
+          </Select>
         </Field>
         )}
         {!!preview?.count && (
@@ -1098,12 +1223,13 @@ function Section({ title, desc, children }: { title?: string; desc?: string; chi
   );
 }
 
-function Advanced({ children }: { children: React.ReactNode }) {
+/** A collapsed fold-out for settings most people never need; `label` replaces "Advanced". */
+function Advanced({ label, children }: { label?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <section className="set-section">
       <button className="advanced-toggle" onClick={() => setOpen(!open)}>
-        <Icon name="chevronDown" /> {open ? t("Hide advanced") : t("Advanced")}
+        <Icon name="chevronDown" /> {label ?? (open ? t("Hide advanced") : t("Advanced"))}
       </button>
       {open && <div className="set-fields">{children}</div>}
     </section>
@@ -1137,12 +1263,12 @@ export function Seg<V extends string | number>({ value, options, onChange }: { v
 /** "" follows Windows. */
 export function LanguageSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={t("Language")}>
+    <Select value={value} onChange={(e) => onChange(e.target.value)} aria-label={t("Language")}>
       <option value="">{t("Same as Windows")}</option>
       {LANGUAGES.map((l) => (
         <option key={l.code} value={l.code}>{l.name}</option>
       ))}
-    </select>
+    </Select>
   );
 }
 

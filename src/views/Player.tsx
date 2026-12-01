@@ -256,7 +256,7 @@ export default function Player({ clip, cachedMeta, onClose, onEdit, onPrev, onNe
   );
 }
 
-function SeekBar({ time, duration, onSeek }: { time: number; duration: number; onSeek: (t: number) => void }) {
+export function SeekBar({ time, duration, onSeek }: { time: number; duration: number; onSeek: (t: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const dragging = useRef(false);

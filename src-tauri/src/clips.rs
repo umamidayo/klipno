@@ -205,6 +205,9 @@ pub struct TimelineAssets {
     pub filmstrip: Option<PathBuf>,
     pub frames: u32,
     pub waveform: Option<PathBuf>,
+    /// Key/mouse presses per `activity::BIN` seconds, the last ending at the clip's end
+    /// (comma-separated, as saved in the clip); None for clips recorded without it.
+    pub input: Option<String>,
 }
 
 pub fn timeline_assets(tools: &Tools, cache: &Path, path: &Path) -> Result<TimelineAssets> {
@@ -240,6 +243,7 @@ pub fn timeline_assets(tools: &Tools, cache: &Path, path: &Path) -> Result<Timel
         filmstrip: strip.exists().then_some(strip),
         frames,
         waveform: wave.exists().then_some(wave),
+        input: crate::activity::read(tools, path),
     })
 }
 

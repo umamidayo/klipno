@@ -4,6 +4,7 @@ import { api, cachedClipMeta, Clip, ClipMeta, clipTitle, errText, fileUrl, fmtSi
 import { PatchNotes } from "../components/PatchNotes";
 import { Stats } from "../components/Stats";
 import { CHANGELOG, newer } from "../lib/changelog";
+import { INPUT_BIN, peakApm } from "../lib/stats";
 import { Icon } from "../components/Icon";
 import type { ToastApi } from "../components/Toasts";
 import { lang, t, tx } from "../lib/i18n";
@@ -20,8 +21,8 @@ interface Props {
   toasts: ToastApi;
 }
 
-/** The newest tiles in today's montage; more go to the Library. */
-const MONTAGE_MAX = 7;
+/** The newest tiles in today's montage (the big one + four fill the 4-column grid's two rows); more go to the Library. */
+const MONTAGE_MAX = 5;
 
 export default function Home({ status, version, onOpen, onLibrary, onMontage, toasts }: Props) {
   const [clips, setClips] = useState<Clip[] | null>(null);
@@ -45,6 +46,28 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
   }, [gameplay]);
   const favorites = useMemo(() => (clips ?? []).filter((c) => c.favorite).sort((a, b) => b.modified - a.modified), [clips]);
 
+  // Today's most intense clip: the highest burst of key/mouse activity (clips recorded with it).
+  const [inputs, setInputs] = useState<Map<string, string | null> | null>(null);
+  const todayKey = today.map((c) => c.path).join("|");
+  useEffect(() => {
+    if (!today.length) return setInputs(null);
+    let live = true;
+    api
+      .clipInputs(today.map((c) => c.path))
+      .then((r) => live && setInputs(new Map(today.map((c, i) => [c.path, r[i]]))))
+      .catch(() => {});
+    return () => void (live = false);
+  }, [todayKey]);
+  const top = useMemo(() => {
+    let best: { clip: Clip; tag: string; apm: number; fromEnd: number } | null = null;
+    for (const c of today) {
+      const tag = inputs?.get(c.path);
+      const p = tag ? peakApm(tag) : null;
+      if (tag && p && (!best || p.apm > best.apm)) best = { clip: c, tag, ...p };
+    }
+    return best;
+  }, [inputs, today]);
+
   const makeMontage = () => onMontage([...today].sort((a, b) => a.modified - b.modified).map((c) => c.path));
 
   // Patch notes for versions newer than the last one dismissed.
@@ -66,34 +89,31 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
       <header className="home-head">
         <div>
           <h1>{greeting()}</h1>
-          <p className="muted"><StatusLine status={status} /></p>
+          {clips && (
+            <p className="muted home-meta">
+              <span><strong>{today.length}</strong> {today.length === 1 ? t("clip today") : t("clips today")}</span>
+              <span><strong>{gameplay.length}</strong> {t("in library")}</span>
+              <span><strong>{fmtSize(clips.reduce((n, c) => n + c.size, 0))}</strong> {t("on disk")}</span>
+            </p>
+          )}
         </div>
-        {clips && (
-          <div className="home-stats">
-            <Stat value={today.length} label={today.length === 1 ? t("clip today") : t("clips today")} />
-            <Stat value={gameplay.length} label={t("in library")} />
-            <Stat value={fmtSize(clips.reduce((n, c) => n + c.size, 0))} label={t("on disk")} />
-          </div>
-        )}
+        <LiveCard status={status} />
       </header>
 
+      {/* New version: one compact strip (headline + what changed, as chips); the full notes open in a dialog. */}
       {unseen.length > 0 ? (
-        <section className="home-card notes">
-          <div className="notes-head">
-            <span className="notes-badge">{t("New in {version}", { version: unseen[0].version })}</span>
+        <section className="home-card notes compact">
+          <span className="notes-badge">{t("New in {version}", { version: unseen[0].version })}</span>
+          <div className="notes-main">
             <h2>{unseen[0].headline}</h2>
-            <button className="icon-btn" onClick={dismissNotes} title={t("Got it")} aria-label={t("Dismiss patch notes")}><Icon name="x" size={18} /></button>
+            <div className="notes-chips">
+              {[...new Set(unseen.flatMap((r) => r.notes.map((n) => n.title)))].map((title, i) => (
+                <span key={title} style={{ animationDelay: `${i * 30}ms` }}>{title}</span>
+              ))}
+            </div>
           </div>
-          <ul className="notes-list">
-            {unseen.flatMap((r) => r.notes).map((n, i) => (
-              <li key={i} style={{ animationDelay: `${i * 35}ms` }}>
-                <strong>{n.title}</strong>
-                <span className="muted">{n.text}</span>
-              </li>
-            ))}
-          </ul>
-          <div className="notes-foot">
-            <button className="btn ghost small" onClick={() => setNotesOpen(true)}>{t("All patch notes")}</button>
+          <div className="notes-actions">
+            <button className="btn ghost small" onClick={() => setNotesOpen(true)}>{t("What's new")}</button>
             <button className="btn primary small" onClick={dismissNotes}>{t("Got it")}</button>
           </div>
         </section>
@@ -142,6 +162,28 @@ export default function Home({ status, version, onOpen, onLibrary, onMontage, to
         )}
       </section>
 
+      {top && (
+        <section className="home-section">
+          <div className="home-section-head">
+            <h2>{t("Most intense clip today")}</h2>
+            <span className="muted small">{t("Your busiest moment by key & mouse activity")}</span>
+          </div>
+          <div className="moment">
+            <Tile clip={top.clip} hero={false} more={0} onOpen={() => onOpen(top.clip.path)} />
+            <div className="moment-info">
+              <div className="moment-apm">
+                <strong>{top.apm}</strong>
+                <span>{t("APM at its peak")}</span>
+              </div>
+              <Sparkline tag={top.tag} fromEnd={top.fromEnd} />
+              <button className="btn small moment-watch" onClick={() => onOpen(top.clip.path)}>
+                <Icon name="play" size={14} /> {t("Watch")}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {favorites.length > 0 && (
         <section className="home-section">
           <div className="home-section-head">
@@ -182,12 +224,45 @@ function Tile({ clip, hero, more, onOpen }: { clip: Clip; hero: boolean; more: n
   );
 }
 
-function Stat({ value, label }: { value: string | number; label: string }) {
+/** What's being recorded right now, how much of the replay is ready, and the hotkey. */
+function LiveCard({ status }: { status: Status | null }) {
+  if (!status) return null;
+  const running = status.running && !!status.target;
+  const ready = Math.floor(Math.min(status.buffered, status.replaySeconds));
   return (
-    <div className="stat">
-      <strong>{value}</strong>
-      <span>{label}</span>
+    <div className={`live-card ${running ? "on" : ""}`}>
+      <div className="live-top">
+        <span className={running ? "live-dot" : "idle-dot"} />
+        <strong>{running ? status.target : t("Not recording")}</strong>
+      </div>
+      {running ? (
+        <>
+          <div className="live-buffer">
+            <span style={{ width: `${(ready / Math.max(1, status.replaySeconds)) * 100}%` }} />
+          </div>
+          <span className="muted small">{tx("{secs}s ready · press {key} to clip", { secs: ready, key: <kbd>{prettyHotkey(status.hotkey)}</kbd> })}</span>
+        </>
+      ) : (
+        <span className="muted small"><StatusLine status={status} /></span>
+      )}
     </div>
+  );
+}
+
+/** A clip's key/mouse activity as a small soft curve, with its busiest stretch highlighted. */
+function Sparkline({ tag, fromEnd }: { tag: string; fromEnd: number }) {
+  const bins = tag.split(",").map(Number);
+  const n = bins.length;
+  // Light 3-tap smoothing so it reads as a curve, not bars.
+  const v = bins.map((_, i) => ((bins[i - 1] ?? 0) + 2 * bins[i] + (bins[i + 1] ?? 0)) / 4);
+  const peak = Math.max(1e-6, ...v);
+  const pts = v.map((y, i) => `${i + 0.5},${1 - (y / peak) * 0.9}`);
+  const start = n - fromEnd / INPUT_BIN; // the busiest 5 s, in bins
+  return (
+    <svg className="moment-spark" viewBox={`0 0 ${n} 1`} preserveAspectRatio="none" aria-hidden>
+      <rect className="peak" x={start} y={0} width={Math.min(5 / INPUT_BIN, n - start)} height={1} />
+      <path d={`M0,1 L${pts.join(" L")} L${n},1 Z`} />
+    </svg>
   );
 }
 

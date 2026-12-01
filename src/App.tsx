@@ -1,8 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, Clip, errText, prettyHotkey, Settings, Status } from "./lib/api";
+import { api, errText, prettyHotkey, Settings, Status } from "./lib/api";
 import Library from "./views/Library";
-import Editor from "./views/Editor";
 import SettingsView from "./views/Settings";
 import Welcome from "./views/Welcome";
 import Home from "./views/Home";
@@ -23,8 +22,7 @@ type View =
   | { name: "edit"; auto?: string[] }
   /** `open`: clip to show in the viewer over the library. */
   | { name: "library"; open?: string }
-  | { name: "settings" }
-  | { name: "editor"; clip: Clip };
+  | { name: "settings" };
 
 export default function App() {
   const [view, setView] = useState<View>({ name: "home" });
@@ -34,6 +32,8 @@ export default function App() {
   useEffect(() => void api.getSettings().then(setSettings).catch(() => {}), []);
   const onboarding = settings !== null && !settings.onboarded;
   const [libraryVersion, setLibraryVersion] = useState(0);
+  /** Counts saves (button or hotkey); each new value replays the Save clip button's snip effect. */
+  const [snips, setSnips] = useState(0);
   const toasts = useToasts();
   const toastRef = useRef(toasts);
   toastRef.current = toasts;
@@ -46,6 +46,7 @@ export default function App() {
       listen<Status>("status", (e) => setStatus(e.payload)),
       // Hotkey pressed: show feedback immediately; the same toast updates when the clip is ready.
       listen<{ id: number; label: string; secs: number }>("clip-started", (e) => {
+        setSnips((n) => n + 1);
         const toastId = toastRef.current.push({ kind: "progress", title: t("Clipped!"), body: t("{label} · last {secs}s · saving…", e.payload) });
         pendingClips.current.set(e.payload.id, toastId);
       }),
@@ -108,7 +109,7 @@ export default function App() {
   }, [toasts]);
 
   const toLibrary = useCallback(() => setView({ name: "library" }), []);
-  const inLibrary = view.name === "library" || view.name === "editor";
+  const inLibrary = view.name === "library";
 
   return (
     <div className="app">
@@ -121,21 +122,25 @@ export default function App() {
         <>
         <nav className="tabs">
           <button className={view.name === "home" ? "tab active" : "tab"} onClick={() => setView({ name: "home" })}>
-            <Icon name="home" /> {t("Home")}
+            {t("Home")}
           </button>
           <button className={inLibrary ? "tab active" : "tab"} onClick={toLibrary}>
-            <Icon name="grid" /> {t("Library")}
+            {t("Library")}
           </button>
           <button className={view.name === "edit" ? "tab active" : "tab"} onClick={() => setView({ name: "edit" })}>
-            <Icon name="wand" /> {t("Edit")}
+            {t("Edit")}
           </button>
           <button className={view.name === "settings" ? "tab active" : "tab"} onClick={() => setView({ name: "settings" })}>
-            <Icon name="settings" /> {t("Settings")}
+            {t("Settings")}
           </button>
         </nav>
         <div className="spacer" data-tauri-drag-region />
         {importing.progress && (
-          <div className="import-pill" title={t("Importing clips in the background")}>
+          <div
+            className="import-pill"
+            title={t("Importing clips in the background")}
+            style={{ "--done": `${(importing.progress[0] / Math.max(1, importing.progress[1])) * 100}%` } as React.CSSProperties}
+          >
             <span className="spinner" />
             <span>{importing.stopping ? t("Stopping…") : t("Importing {done} / {total}", { done: importing.progress[0], total: importing.progress[1] })}</span>
             <button className="icon-btn" onClick={stopImport} disabled={importing.stopping} title={t("Stops safely: the clip being copied is discarded and its original stays where it was.")} aria-label={t("Stop")}>
@@ -144,9 +149,27 @@ export default function App() {
           </div>
         )}
         <ModeMenu status={status} toasts={toasts} />
-        <button className="btn primary" onClick={saveNow} disabled={!status?.running} title={status?.running ? t("Save the last few seconds") : t("Not recording right now")}>
-          <Icon name="clip" /> {t("Save clip")}
+        <button
+          className="btn primary save-btn"
+          onClick={saveNow}
+          disabled={!status?.running}
+          title={
+            !status?.running
+              ? t("Not recording right now")
+              : status.hotkey && !status.hotkeyError
+                ? t("Save the last {secs}s (or press {key} anywhere)", { secs: status.replaySeconds, key: prettyHotkey(status.hotkey) })
+                : t("Save the last {secs}s", { secs: status.replaySeconds })
+          }
+        >
+          {/* Keyed on `snips`, so each save remounts these and their animations play again. */}
+          <span className={snips ? "snip-icon go" : "snip-icon"} key={`i${snips}`}><Icon name="scissors" /></span> {t("Save clip")}
           {status?.hotkey && !status.hotkeyError && <kbd>{prettyHotkey(status.hotkey)}</kbd>}
+          {snips > 0 && (
+            <>
+              <span className="snip-shine" key={`s${snips}`} aria-hidden />
+              <span className="snip-ring" key={`r${snips}`} aria-hidden />
+            </>
+          )}
         </button>
         </>
         )}
@@ -200,20 +223,7 @@ export default function App() {
             version={libraryVersion}
             status={status}
             initialOpen={view.open}
-            onEdit={(clip) => setView({ name: "editor", clip })}
             onMontage={(clips) => setView({ name: "edit", auto: clips })}
-            toasts={toasts}
-          />
-        )}
-        {!onboarding && view.name === "editor" && (
-          <Editor
-            clip={view.clip}
-            onClose={() => setView({ name: "library", open: view.clip.path })}
-            onSaved={(path) => {
-              // Back to the library, playing the edited clip.
-              setLibraryVersion((v) => v + 1);
-              setView({ name: "library", open: path });
-            }}
             toasts={toasts}
           />
         )}

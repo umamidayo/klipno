@@ -9,7 +9,7 @@ export interface Settings {
   captureMode: CaptureMode;
   rateControl: "quality" | "bitrate";
   bitrateMbps: number;
-  quality: "low" | "medium" | "high" | "ultra";
+  quality: "potato" | "low" | "medium" | "high" | "ultra";
   codec: "h264" | "hevc" | "av1";
   encoder: "auto" | "nvenc" | "amf" | "qsv" | "x264";
   monitor: number;
@@ -20,6 +20,10 @@ export interface Settings {
   micEnabled: boolean;
   micDevice: string;
   micVolume: number;
+  /** Master switch for the mic effects; off = the raw mic. */
+  micEffects: boolean;
+  /** AAC bitrate per audio track, kbit/s. */
+  audioKbps: number;
   micHighPass: boolean;
   micNoiseSuppression: boolean;
   micGate: boolean;
@@ -86,8 +90,12 @@ export interface Status {
   running: boolean;
   mode: CaptureMode;
   target: string | null;
+  /** The recorded game's exe (null for Desktop). */
+  targetExe: string | null;
   buffered: number;
   replaySeconds: number;
+  /** Display recorded in Desktop mode. */
+  monitor: number;
   backend: string;
   error: string | null;
   ffmpegVersion: string | null;
@@ -132,6 +140,8 @@ export interface MediaInfo {
   height: number;
   fps: number;
   hasAudio: boolean;
+  /** Klipno's separate-tracks clips have 3: game + mic, game, mic. */
+  audioTracks: number;
   videoCodec: string;
   size: number;
 }
@@ -145,6 +155,8 @@ export interface TimelineAssets {
   filmstrip: string | null;
   frames: number;
   waveform: string | null;
+  /** Key/mouse presses per 0.5 s, the last ending at the clip's end ("3,0,5,…"); null if not recorded. */
+  input: string | null;
 }
 
 export interface Monitor {
@@ -175,9 +187,9 @@ export interface MicLevels {
 }
 
 export const micParamsOf = (s: Settings): MicParams => ({
-  highPass: s.micHighPass,
-  suppression: s.micNoiseSuppression,
-  gate: s.micGate,
+  highPass: s.micEffects && s.micHighPass,
+  suppression: s.micEffects && s.micNoiseSuppression,
+  gate: s.micEffects && s.micGate,
   gateThresholdDb: s.micGateThresholdDb,
   volume: s.micVolume,
 });
@@ -220,6 +232,14 @@ export interface ExportRequest {
   targetMb?: number;
   /** Replace the original file instead of saving a copy. */
   replaceOriginal?: boolean;
+  /** Lower frame rate (0 = the source's). */
+  fps?: number;
+  /** Fade from and to black (and silence) at the start and end. */
+  fade?: boolean;
+  /** Flip the picture left-right. */
+  mirror?: boolean;
+  /** Audio track to keep (0 = game + mic, 1 = game, 2 = mic in separate-tracks clips). */
+  audioTrack?: number;
 }
 
 export const api = {
@@ -230,6 +250,8 @@ export const api = {
     invoke<{ count: number; bytes: number; free: number | null }>("cleanup_preview", { autoCleanup, storageLimitGb, maxClipAgeDays }),
   getStatus: () => invoke<Status>("get_status"),
   setCaptureMode: (mode: CaptureMode) => invoke<void>("set_capture_mode", { mode }),
+  setReplaySeconds: (secs: number) => invoke<void>("set_replay_seconds", { secs }),
+  setMonitor: (index: number) => invoke<void>("set_monitor", { index }),
   /** Same as the hotkey; the result arrives as a clip-saved / clip-error event. */
   saveClip: () => invoke<void>("save_clip"),
   previewSound: (sound: ClipSound, path: string, volume: number) => invoke<void>("preview_sound", { sound, path, volume }),
@@ -241,6 +263,8 @@ export const api = {
   listClips: () => invoke<Clip[]>("list_clips"),
   setFavorite: (path: string, on: boolean) => invoke<void>("set_favorite", { path, on }),
   clipDurations: (paths: string[]) => invoke<number[]>("clip_durations", { paths }),
+  /** Each clip's key/mouse activity: presses per 0.5 s, the last ending at the clip's end ("3,0,5,…"); null if not recorded. */
+  clipInputs: (paths: string[]) => invoke<(string | null)[]>("clip_inputs", { paths }),
   /** Progress for both arrives as `edit-progress` events ({ pct, label }). */
   autoMontage: (request: { clips: string[]; music: string; beatsPerClip: number; gameAudio: boolean; title: Project["title"]; accent: string }) =>
     invoke<unknown>("auto_montage", { request }),

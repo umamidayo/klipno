@@ -9,6 +9,22 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.10.0",
+    date: "2026-12-01",
+    headline: "Auto-edit finds the action from how hard you're playing",
+    notes: [
+      { title: "Key & mouse activity", text: "Klipno now notes how fast you press keys, click and scroll while recording (only when, never which keys) and saves it inside each clip. Auto-edit uses it with the sound to find each clip's best moment, and quick edit shows it as a soft curve under the timeline: hover it to see your APM." },
+      { title: "Quality you can count on", text: "Quality presets are now fixed bitrates, so every clip at a preset comes out the same. They scale with your resolution and frame rate, a new Potato preset suits slow PCs, and Ultra stops at movie quality. Need more? Set your own bitrate under Settings → Video → Advanced." },
+      { title: "More resolutions", text: "Record at 4K, 2K, 1080p, 720p, 480p, 360p, 240p or 144p. Picking your screen's own resolution no longer spends CPU scaling it." },
+      { title: "Audio quality", text: "Choose your clips' sound quality in Settings → Audio, from 320 kbps down to 8 kbps. The Audio page is reordered with your mic first, and mic effects (noise removal, noise gate, rumble cut) sit behind one switch." },
+      { title: "Quick edit", text: "Quick edit opens over your Library, has the same play bar as the viewer, and saves in the background so you can keep going. Saves are up to twice as fast, and trimmed clips no longer drift out of sync or freeze at the start and end. More edits is simpler and adds frame rate, fade in & out, mirror, more resolutions, and picking the game or mic track." },
+      { title: "Recording menu", text: "Change the clip length, switch displays in Desktop mode, or hold to ignore an app that isn't a game, right from the Recording menu in the top bar." },
+      { title: "Ignore apps", text: "Ignore anything that isn't a game and Klipno never records it, even when it runs again. Manage them in Settings → Games → Ignored apps." },
+      { title: "A new Home", text: "Home shows what's recording and how much is ready to clip, keeps patch notes to one line, and picks out today's most intense clip from your key & mouse activity." },
+      { title: "A calmer look", text: "A cleaner top bar, a Save clip button that snips when you clip, smoother menus, and redesigned notifications for saves, edits and imports." },
+    ],
+  },
+  {
     version: "0.9.2",
     date: "2026-11-26",
     headline: "A storage limit that never deletes clips unless you ask",

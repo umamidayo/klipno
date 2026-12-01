@@ -1,5 +1,6 @@
 #[macro_use]
 mod log;
+mod activity;
 mod audio;
 mod clips;
 mod editor;
@@ -85,8 +86,12 @@ struct Status {
     running: bool,
     mode: String,
     target: Option<String>,
+    /// The recorded game's exe (None for Desktop), so the menu can ignore it.
+    target_exe: Option<String>,
     buffered: f64,
     replay_seconds: u32,
+    /// Display recorded in Desktop mode.
+    monitor: u32,
     backend: String,
     error: Option<String>,
     ffmpeg_version: Option<String>,
@@ -128,9 +133,11 @@ fn status(app: &AppHandle) -> Status {
     Status {
         running,
         mode: settings.capture_mode.clone(),
+        target_exe: target.as_ref().and_then(|t| t.exe.clone()),
         target: target.map(|t| t.label),
         buffered: rec.buffered_secs(&settings),
         replay_seconds: settings.replay_seconds,
+        monitor: settings.monitor,
         backend: if running { rec.backend.clone() } else { String::new() },
         error: rec.last_error.clone().or_else(|| st.tools_error.lock().unwrap().clone()),
         ffmpeg_version: tools.as_ref().map(|t| t.version.clone()),
@@ -669,6 +676,26 @@ async fn set_capture_mode(app: AppHandle, mode: String) -> CmdResult<()> {
     Ok(())
 }
 
+/// Clip length from the Recording menu: changes just that setting (sanitized to 5-600 s).
+#[tauri::command]
+async fn set_replay_seconds(app: AppHandle, secs: u32) -> CmdResult<()> {
+    let mut s = state(&app).settings.lock().unwrap().clone();
+    s.replay_seconds = secs;
+    persist_settings(&app, s)?;
+    director_tick(&app);
+    Ok(())
+}
+
+/// Desktop-mode display from the Recording menu: changes just that setting.
+#[tauri::command]
+async fn set_monitor(app: AppHandle, index: u32) -> CmdResult<()> {
+    let mut s = state(&app).settings.lock().unwrap().clone();
+    s.monitor = index;
+    persist_settings(&app, s)?;
+    director_tick(&app);
+    Ok(())
+}
+
 #[tauri::command]
 fn get_status(app: AppHandle) -> Status {
     status(&app)
@@ -824,6 +851,13 @@ async fn clip_durations(app: AppHandle, paths: Vec<PathBuf>) -> CmdResult<Vec<f6
     tauri::async_runtime::spawn_blocking(move || paths.iter().map(|p| clips::info(&t, &cache, p).map(|i| i.duration).unwrap_or(0.0)).collect())
         .await
         .map_err(err)
+}
+
+/// Each clip's key/mouse activity tag (see `activity`), None for clips recorded without it.
+#[tauri::command]
+async fn clip_inputs(app: AppHandle, paths: Vec<PathBuf>) -> CmdResult<Vec<Option<String>>> {
+    let t = tools(&app)?;
+    tauri::async_runtime::spawn_blocking(move || paths.iter().map(|p| activity::read(&t, p)).collect()).await.map_err(err)
 }
 
 /// The user's own montage music (copies, so they keep working if the originals move).
@@ -1764,6 +1798,7 @@ pub fn run() {
             build_tray(&handle)?;
             create_overlay(&handle)?;
             micbind::spawn(handle.clone());
+            activity::spawn(handle.clone());
             sounds::warm_up();
             remove_old_music_cache(&handle);
 
@@ -1824,6 +1859,8 @@ pub fn run() {
             get_settings,
             save_settings,
             set_capture_mode,
+            set_replay_seconds,
+            set_monitor,
             get_status,
             save_clip,
             list_sounds,
@@ -1835,6 +1872,7 @@ pub fn run() {
             list_clips,
             set_favorite,
             clip_durations,
+            clip_inputs,
             auto_montage,
             export_project,
             sound_library,

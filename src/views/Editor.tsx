@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { api, Clip, ClipMeta, errText, fileUrl, fmtTime, TimelineAssets } from "../lib/api";
 import * as T from "../lib/timeline";
 import { Icon } from "../components/Icon";
+import { Select } from "../components/Select";
 import { VolumeControl } from "../components/VolumeControl";
+import { SeekBar } from "./Player";
 import { usePlaybackVolume } from "../lib/volume";
 import type { ToastApi } from "../components/Toasts";
 import { useConfirm } from "../components/Confirm";
 import { t } from "../lib/i18n";
+import { Toggle } from "./Settings";
 
 /** Size limits offered by "Compress to fit", in MB. */
 const SIZE_TARGETS = [10, 25, 50, 100];
@@ -15,8 +17,8 @@ const SIZE_TARGETS = [10, 25, 50, 100];
 interface Props {
   clip: Clip;
   onClose: () => void;
-  /** Called with the saved file (the copy, or the overwritten original). */
-  onSaved: (path: string) => void;
+  /** Opened in place of the viewer: skip the fade-in, which would flash the library between them. */
+  instant?: boolean;
   toasts: ToastApi;
 }
 
@@ -28,10 +30,24 @@ const ASPECTS = [
   { id: "1:1", label: "1:1" },
   { id: "4:5", label: "4:5" },
 ];
+/** Output heights; only ones below the clip's own are offered. */
 const HEIGHTS = [
   { v: 0, label: "Source" },
+  { v: 1440, label: "1440p" },
   { v: 1080, label: "1080p" },
   { v: 720, label: "720p" },
+  { v: 480, label: "480p" },
+  { v: 360, label: "360p" },
+  { v: 240, label: "240p" },
+  { v: 144, label: "144p" },
+];
+/** Frame rates offered below the clip's own (0 = keep it). */
+const FPS_OPTIONS = [0, 60, 30];
+/** Separate-tracks clips: which audio track to keep. */
+const TRACKS = [
+  { v: 0, label: "Game + mic" },
+  { v: 1, label: "Game" },
+  { v: 2, label: "Mic" },
 ];
 const MIN_LEN = 0.3;
 
@@ -41,7 +57,7 @@ type Trim = { start: number; end: number };
  * Medal-style editor: drag the handles to trim, the trimmed part loops, save.
  * Split / remove sections, speed, volume, crop and resolution live under "More edits".
  */
-export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
+export default function Editor({ clip, onClose, instant, toasts }: Props) {
   const confirm = useConfirm();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [meta, setMeta] = useState<ClipMeta | null>(null);
@@ -62,8 +78,11 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
   const [aspect, setAspect] = useState("original");
   const [cropPos, setCropPos] = useState(0.5);
   const [outputHeight, setOutputHeight] = useState(0);
+  const [outFps, setOutFps] = useState(0);
+  const [fade, setFade] = useState(false);
+  const [mirror, setMirror] = useState(false);
+  const [audioTrack, setAudioTrack] = useState(0);
   const [exportName, setExportName] = useState(() => t("{name} (edit)", { name: clip.name }));
-  const [progress, setProgress] = useState<number | null>(null);
   const [saveMenu, setSaveMenu] = useState(false);
   const playback = usePlaybackVolume();
 
@@ -71,11 +90,6 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
     api.clipMeta(clip.path).then(setMeta).catch(() => {});
     api.timelineAssets(clip.path).then(setAssets).catch(() => {});
   }, [clip.path]);
-
-  useEffect(() => {
-    const un = listen<number>("export-progress", (e) => setProgress(e.payload));
-    return () => void un.then((f) => f());
-  }, []);
 
   const commit = useCallback((next: T.Cuts | ((c: T.Cuts) => T.Cuts)) => {
     setHist((h) => {
@@ -132,9 +146,8 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
     const v = videoRef.current;
     if (!v) return;
     v.playbackRate = speed;
-    v.volume = Math.min(1, volume * playback.volume);
     v.muted = mute || playback.muted;
-  }, [speed, volume, mute, playback.volume, playback.muted, duration]);
+  }, [speed, mute, playback.muted, duration]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -200,7 +213,28 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
       .filter((r) => r.end - r.start > 0.05);
   }, [cuts, trim]);
   const outLen = segments.reduce((s, r) => s + r.end - r.start, 0) / speed;
-  const needsReencode = speed !== 1 || volume !== 1 || mute || aspect !== "original" || outputHeight !== 0;
+
+  // Fade preview: how visible/audible the playhead's moment is (0..1), on the output timeline
+  // (after cuts and speed) with the export's fade length (editor.rs: up to 0.5 s, at most a quarter).
+  const fadeLevel = (() => {
+    const d = Math.min(0.5, outLen / 4);
+    if (!fade || d <= 0.05) return 1;
+    let before = 0;
+    for (const r of segments) {
+      if (time >= r.end) before += r.end - r.start;
+      else {
+        if (time > r.start) before += time - r.start;
+        break;
+      }
+    }
+    const out = before / speed;
+    return Math.max(0, Math.min(1, out / d, (outLen - out) / d));
+  })();
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.volume = Math.min(1, volume * playback.volume * fadeLevel);
+  }, [volume, playback.volume, fadeLevel, duration]);
+  const needsReencode = speed !== 1 || volume !== 1 || mute || aspect !== "original" || outputHeight !== 0 || outFps !== 0 || fade || mirror || audioTrack !== 0;
 
   const dirty =
     duration > 0 &&
@@ -227,6 +261,21 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
   };
   const requestClose = () => void requestCloseFn();
 
+  // "More edits" settings that differ from the original clip, and putting them all back.
+  const changed = needsReencode;
+  const resetMore = () => {
+    setOutFps(0);
+    setFade(false);
+    setMirror(false);
+    setAudioTrack(0);
+    setSpeed(1);
+    setVolume(1);
+    setMute(false);
+    setAspect("original");
+    setCropPos(0.5);
+    setOutputHeight(0);
+  };
+
   const doExport = async (opts: { targetMb?: number; replace?: boolean } = {}) => {
     const { targetMb, replace } = opts;
     setSaveMenu(false);
@@ -240,15 +289,19 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
       }))
     )
       return;
-    setProgress(0);
     // The player holds the file open; release it so the original can be replaced.
     if (replace && videoRef.current) {
       videoRef.current.pause();
       videoRef.current.removeAttribute("src");
       videoRef.current.load();
     }
-    try {
-      const out = await api.exportClip({
+    const title = replace ? t("Clip updated") : targetMb ? t("Saved compressed (under {mb} MB)", { mb: targetMb }) : t("Saved as a new clip");
+    const toastId = toasts.push({ kind: "progress", title: t("Saving edit…"), body: clip.name });
+    const done = (toast: Parameters<ToastApi["push"]>[0]) => void (toasts.update(toastId, toast) || toasts.push(toast));
+    // Renders in the background: back to the library now, a toast says when it's ready.
+    onClose();
+    api
+      .exportClip({
         input: clip.path,
         segments,
         speed,
@@ -262,25 +315,27 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
         name: targetMb ? t("{name} (compressed)", { name: clip.name }) : exportName,
         targetMb,
         replaceOriginal: !!replace,
-      });
-      toasts.push({
-        kind: "success",
-        title: replace ? t("Clip updated") : targetMb ? t("Saved compressed (under {mb} MB)", { mb: targetMb }) : t("Saved as a new clip"),
-        body: out.split(/[\\/]/).pop(),
-        action: { label: t("Show"), run: () => api.showInFolder(out) },
-      });
-      onSaved(out);
-    } catch (e) {
-      toasts.push({ kind: "error", title: t("Couldn't save"), body: errText(e) });
-      // Reload the clip if we released it for overwriting.
-      if (replace && videoRef.current) videoRef.current.src = fileUrl(clip.path);
-      setProgress(null);
-    }
+        fps: outFps,
+        fade,
+        mirror,
+        audioTrack,
+      })
+      .then(
+        (out) => done({ kind: "success", title, body: out.split(/[\\/]/).pop(), action: { label: t("Show"), run: () => api.showInFolder(out) } }),
+        (e) => done({ kind: "error", title: t("Couldn't save"), body: errText(e) }),
+      );
   };
 
   const info = meta?.info;
   return (
-    <div className="editor">
+    <div
+      className={`lightbox ${instant ? "instant" : ""}`}
+      onMouseDown={(e) => {
+        // Like the viewer: a press on the blurred backdrop leaves (asking first if there are edits).
+        if (e.target === e.currentTarget) requestClose();
+      }}
+    >
+    <div className="lb-card editor">
       <div className="editor-head">
         <button className="btn ghost" onClick={requestClose}>
           <Icon name="back" /> {t("Back")}
@@ -314,6 +369,23 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onClick={togglePlay}
+            mirror={mirror}
+            veil={1 - fadeLevel}
+            controls={
+              // The viewer's play bar; clicks on it mustn't reach the frame (play toggle / crop drag).
+              <div className="player-controls" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+                <SeekBar time={time} duration={duration} onSeek={seek} />
+                <div className="player-row">
+                  <button className="icon-btn" onClick={togglePlay} title={t("Play / pause (Space)")}>
+                    <Icon name={playing ? "pause" : "play"} size={18} />
+                  </button>
+                  <VolumeControl />
+                  <span className="timecode">
+                    {fmtTime(time, true)} <span className="muted">/ {fmtTime(duration, true)}</span>
+                  </span>
+                </div>
+              </div>
+            }
           />
 
           {cuts && duration > 0 && (
@@ -334,13 +406,6 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
           )}
 
           <div className="trim-bar">
-            <button className="play-btn" onClick={togglePlay} title={t("Play / pause (Space)")}>
-              <Icon name={playing ? "pause" : "play"} size={18} />
-            </button>
-            <VolumeControl />
-            <span className="timecode">
-              {fmtTime(time, true)} <span className="muted">/ {fmtTime(duration, true)}</span>
-            </span>
             {more && (
               <div className="toolgroup">
                 <button className="tool" onClick={doSplit} title={t("Split at playhead (S)")}><Icon name="scissors" /> {t("Split")}</button>
@@ -355,47 +420,42 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
             <span className="trim-len">
               <span className="muted">{t("Clip length")}</span> <strong>{fmtTime(outLen, true)}</strong>
             </span>
-            {progress !== null ? (
-              <div className="progress inline">
-                <div style={{ width: `${Math.round(progress * 100)}%` }} />
-                <span>{t("Saving…")} {Math.round(progress * 100)}%</span>
-              </div>
-            ) : (
-              <div className="save-split">
-                <button
-                  className="btn primary"
-                  onClick={() => doExport()}
-                  disabled={!segments.length || !dirty}
-                  title={!dirty ? t("Drag the handles to trim first") : t("Save the edit as a new clip (the original stays)")}
-                >
-                  <Icon name="export" /> {t("Save as copy")}
-                </button>
-                <button className="btn primary caret" onClick={() => setSaveMenu(!saveMenu)} disabled={!segments.length} aria-label={t("More save options")}>
-                  <Icon name="chevronDown" />
-                </button>
-                {saveMenu && (
-                  <div className="menu up">
-                    {/* A linked folder's clip belongs to another app: it's never overwritten. */}
-                    {!clip.linked && (
-                      <>
-                        <button className="menu-item" onClick={() => doExport({ replace: true })} disabled={!dirty}>
-                          <Icon name="edit" size={18} />
-                          <span><strong>{t("Overwrite original")}</strong><small>{t("Replace this clip with the edit")}</small></span>
-                        </button>
-                        <div className="menu-sep" />
-                      </>
-                    )}
-                    <div className="menu-label">{t("Compress to fit")}</div>
-                    {SIZE_TARGETS.map((mb) => (
-                      <button key={mb} className="menu-item" onClick={() => doExport({ targetMb: mb })}>
-                        <Icon name="export" size={18} />
-                        <span><strong>{t("Under {mb} MB", { mb })}</strong><small>{t("Lowers bitrate, then resolution, only as needed")}</small></span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+            {/* Overwrite sits beside Save as copy (not in the menu); it still confirms first. A linked
+                folder's clip belongs to another app, so it's never overwritten. */}
+            {!clip.linked && (
+              <button
+                className="btn"
+                onClick={() => doExport({ replace: true })}
+                disabled={!segments.length || !dirty}
+                title={!dirty ? t("Drag the handles to trim first") : t("Replace this clip with the edit")}
+              >
+                <Icon name="edit" /> {t("Overwrite original")}
+              </button>
             )}
+            <div className="save-split">
+              <button
+                className="btn primary"
+                onClick={() => doExport()}
+                disabled={!segments.length || !dirty}
+                title={!dirty ? t("Drag the handles to trim first") : t("Save the edit as a new clip (the original stays)")}
+              >
+                <Icon name="export" /> {t("Save as copy")}
+              </button>
+              <button className="btn primary caret" onClick={() => setSaveMenu(!saveMenu)} disabled={!segments.length} aria-label={t("More save options")}>
+                <Icon name="chevronDown" />
+              </button>
+              {saveMenu && (
+                <div className="menu up">
+                  <div className="menu-label">{t("Compress to fit")}</div>
+                  {SIZE_TARGETS.map((mb) => (
+                    <button key={mb} className="menu-item" onClick={() => doExport({ targetMb: mb })}>
+                      <Icon name="export" size={18} />
+                      <span><strong>{t("Under {mb} MB", { mb })}</strong><small>{t("Lowers bitrate, then resolution, only as needed")}</small></span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
           <div className="hints muted">
             <span>{t("Drag the handles to trim")}</span>
@@ -407,17 +467,26 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
         </div>
 
         {more && (
-          <aside className="panel">
-            <section>
-              <h3>{t("Speed")}</h3>
+          // One compact list: a label and its control per row. Crop position is set by dragging on the video.
+          <aside className="panel compact">
+            <div className="panel-top">
+              <h3>{t("More edits")}</h3>
+              {changed && (
+                <button className="link-btn" onClick={resetMore} title={t("Back to the original speed, volume, shape and resolution")}>
+                  <Icon name="undo" size={13} /> {t("Reset")}
+                </button>
+              )}
+            </div>
+            <div className="opt">
+              <span>{t("Speed")}</span>
               <div className="seg wrap">
                 {SPEEDS.map((s) => (
                   <button key={s} className={speed === s ? "on" : ""} onClick={() => setSpeed(s)}>{s}×</button>
                 ))}
               </div>
-            </section>
-            <section>
-              <h3>{t("Clip volume")}</h3>
+            </div>
+            <div className="opt">
+              <span>{t("Volume")}</span>
               <div className="row">
                 <button className={`icon-btn ${mute ? "on" : ""}`} onClick={() => setMute(!mute)} title={mute ? t("Unmute") : t("Mute")} disabled={info && !info.hasAudio}>
                   <Icon name={mute ? "mute" : "volume"} />
@@ -425,40 +494,61 @@ export default function Editor({ clip, onClose, onSaved, toasts }: Props) {
                 <input type="range" min={0} max={2} step={0.05} value={volume} disabled={mute} onChange={(e) => setVolume(+e.target.value)} />
                 <span className="value">{Math.round(volume * 100)}%</span>
               </div>
-            </section>
-            <section>
-              <h3>{t("Crop")}</h3>
+            </div>
+            <div className="opt">
+              <span>{t("Shape")}</span>
               <div className="seg wrap">
                 {ASPECTS.map((a) => (
                   <button key={a.id} className={aspect === a.id ? "on" : ""} onClick={() => setAspect(a.id)}>{t(a.label)}</button>
                 ))}
               </div>
-              {aspect !== "original" && (
-                <>
-                  <div className="row">
-                    <span className="muted small">{t("Position")}</span>
-                    <input type="range" min={0} max={1} step={0.01} value={cropPos} onChange={(e) => setCropPos(+e.target.value)} />
-                  </div>
-                  <p className="muted small">{t("Tip: drag the highlighted area on the video.")}</p>
-                </>
-              )}
-            </section>
-            <section>
-              <h3>{t("Resolution")}</h3>
-              <div className="seg">
-                {HEIGHTS.map((h) => (
-                  <button key={h.v} className={outputHeight === h.v ? "on" : ""} onClick={() => setOutputHeight(h.v)}>{t(h.label)}</button>
-                ))}
+            </div>
+            {aspect !== "original" && <p className="muted small opt-tip">{t("Tip: drag the highlighted area on the video.")}</p>}
+            <div className="opt-pair">
+              <div className="opt">
+                <span>{t("Resolution")}</span>
+                <Select value={outputHeight} onChange={(e) => setOutputHeight(+e.target.value)}>
+                  {HEIGHTS.filter((h) => h.v === 0 || !info || h.v < info.height).map((h) => (
+                    <option key={h.v} value={h.v}>{h.v === 0 && info ? t("Source ({h}p)", { h: info.height }) : t(h.label)}</option>
+                  ))}
+                </Select>
               </div>
-            </section>
-            <section>
-              <h3>{t("File name")}</h3>
+              <div className="opt">
+                <span>{t("Frame rate")}</span>
+                <Select value={outFps} onChange={(e) => setOutFps(+e.target.value)}>
+                  {FPS_OPTIONS.filter((f) => f === 0 || !info || f < Math.round(info.fps)).map((f) => (
+                    <option key={f} value={f}>{f === 0 ? (info ? t("Source ({n} fps)", { n: Math.round(info.fps) }) : t("Source")) : t("{n} fps", { n: f })}</option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+            {/* Only clips saved with "Separate audio tracks" have a game and a mic track to pick from. */}
+            {info && info.audioTracks >= 3 && (
+              <div className="opt">
+                <span>{t("Audio")}</span>
+                <div className="seg">
+                  {TRACKS.map((tr) => (
+                    <button key={tr.v} className={audioTrack === tr.v ? "on" : ""} onClick={() => setAudioTrack(tr.v)}>{t(tr.label)}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="opt-toggle">
+              <span>{t("Fade in & out")}</span>
+              <Toggle value={fade} onChange={setFade} />
+            </div>
+            <div className="opt-toggle">
+              <span>{t("Mirror")}</span>
+              <Toggle value={mirror} onChange={setMirror} />
+            </div>
+            <div className="opt">
+              <span>{t("File name")}</span>
               <input className="block-input" value={exportName} onChange={(e) => setExportName(e.target.value)} />
-              <p className="muted small">{clip.linked ? t("Saved as a new clip in your Klipno folder. The original is never changed.") : t("Saved as a new file next to the original. The original is never changed.")}</p>
-            </section>
+            </div>
           </aside>
         )}
       </div>
+    </div>
     </div>
   );
 }
@@ -475,6 +565,11 @@ function Stage(props: {
   onPlay: () => void;
   onPause: () => void;
   onClick: () => void;
+  controls: React.ReactNode;
+  /** Preview of the Mirror edit. */
+  mirror: boolean;
+  /** Preview of the fade: how dark the picture is right now (0..1). */
+  veil: number;
 }) {
   const { videoRef, aspect, cropPos, onCropPos } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -541,6 +636,7 @@ function Stage(props: {
           onPlay={props.onPlay}
           onPause={props.onPause}
           preload="auto"
+          style={props.mirror ? { transform: "scaleX(-1)" } : undefined}
         />
         {crop && (
           <div className={`crop ${crop.horizontal ? "h" : "v"}`}>
@@ -549,12 +645,62 @@ function Stage(props: {
             <div className="mask" style={crop.horizontal ? { left: `${(crop.start + crop.size) * 100}%`, right: 0 } : { top: `${(crop.start + crop.size) * 100}%`, bottom: 0 }} />
           </div>
         )}
+        {props.veil > 0 && <div className="fade-veil" style={{ opacity: props.veil }} />}
+        {props.controls}
       </div>
     </div>
   );
 }
 
 // ---------------------------------------------------------------- trim timeline
+
+/** Key/mouse activity (APM) as bars, in place of the waveform for clips recorded with it. */
+function InputActivity({ tag, duration }: { tag: string; duration: number }) {
+  const BIN = 0.5;
+  const bins = useMemo(() => tag.split(",").map(Number), [tag]);
+  // Bins are aligned to the clip's end (see activity.rs); the SVG crops any before the start.
+  const first = duration - bins.length * BIN;
+  const path = useMemo(() => {
+    // Soften the half-second steps (5-tap blur), then curve through the midpoints between them.
+    const k = [1, 4, 6, 4, 1];
+    const v = bins.map((_, i) => k.reduce((s, w, j) => s + w * (bins[i + j - 2] ?? 0), 0) / 16);
+    const peak = Math.max(1e-6, ...v);
+    const pts = v.map((n, i) => [first + (i + 0.5) * BIN, 1 - (n / peak) * 0.95]);
+    if (!pts.length) return "";
+    let d = `M${pts[0][0]},1 L${pts[0][0]},${pts[0][1]}`;
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+      d += ` Q${x0},${y0} ${(x0 + x1) / 2},${(y0 + y1) / 2}`;
+    }
+    const [xl, yl] = pts[pts.length - 1];
+    return `${d} L${xl},${yl} L${xl},1 Z`;
+  }, [bins, first]);
+
+  // Hover tip. The strip still passes presses to the timeline (it captures the pointer itself),
+  // so trimming and scrubbing work through it.
+  const [tip, setTip] = useState<{ x: number; w: number; apm: number } | null>(null);
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const at = ((e.clientX - r.left) / r.width) * duration;
+    // Presses per minute over ~5 s around the cursor: shorter windows read as burst peaks, not a rate.
+    const near = bins.filter((_, i) => Math.abs(first + (i + 0.5) * BIN - at) <= 2.5);
+    const apm = near.length ? Math.round((near.reduce((a, b) => a + b, 0) / (near.length * BIN)) * 60) : 0;
+    setTip({ x: e.clientX - r.left, w: r.width, apm });
+  };
+  return (
+    <div className="apm" onPointerMove={onMove} onPointerLeave={() => setTip(null)}>
+      <svg viewBox={`0 0 ${duration} 1`} preserveAspectRatio="none">
+        <path d={path} />
+      </svg>
+      {tip && (
+        <div className="apm-tip" style={{ left: Math.min(Math.max(tip.x, 110), tip.w - 110) }}>
+          <strong>{t("Key & mouse activity")}</strong> · {t("{apm} APM", { apm: tip.apm })}
+          <div className="muted">{t("How fast you were pressing keys and clicking. Auto-edit uses it to find the action.")}</div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function TrimTimeline(props: {
   duration: number;
@@ -632,7 +778,11 @@ function TrimTimeline(props: {
         onPointerLeave={() => setHover(null)}
       >
         {assets?.filmstrip && <div className="filmstrip" style={{ backgroundImage: `url("${fileUrl(assets.filmstrip)}")` }} />}
-        {assets?.waveform && <img className="waveform" src={fileUrl(assets.waveform)} alt="" draggable={false} />}
+        {assets?.input ? (
+          <InputActivity tag={assets.input} duration={duration} />
+        ) : (
+          assets?.waveform && <img className="waveform" src={fileUrl(assets.waveform)} alt="" draggable={false} />
+        )}
 
         {cuts &&
           cuts.removed.map((removed, i) =>

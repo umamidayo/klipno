@@ -67,6 +67,7 @@ import {
   VOLUME_EFFECT,
 } from "../lib/project";
 import { Icon } from "../components/Icon";
+import { Select } from "../components/Select";
 import { useConfirm } from "../components/Confirm";
 import type { ToastApi } from "../components/Toasts";
 import { lang, mark, t as tr } from "../lib/i18n";
@@ -1350,11 +1351,11 @@ function FontPicker({ value, onChange }: { value?: FontChoice; onChange: (f: Fon
           <Icon name="chevronDown" size={13} />
         </button>
         {value && styles.length > 1 && (
-          <select value={value.style} onChange={(e) => { const f = styles.find((s) => s.style === e.target.value)!; onChange({ family: f.family, style: f.style, file: f.file }); }} title={tr("Style")}>
+          <Select value={value.style} onChange={(e) => { const f = styles.find((s) => s.style === e.target.value)!; onChange({ family: f.family, style: f.style, file: f.file }); }} title={tr("Style")}>
             {styles.map((s) => (
               <option key={s.style} value={s.style}>{s.style}</option>
             ))}
-          </select>
+          </Select>
         )}
       </div>
       {open && (
@@ -1992,19 +1993,19 @@ function ExportDialog({ project, name, total, missing, onExport, onClose }: { pr
             <div className="ex-row">
               <label className="ex-field">
                 <span>{tr("Resolution")}</span>
-                <select value={res} onChange={(e) => setRes(+e.target.value)}>
+                <Select value={res} onChange={(e) => setRes(+e.target.value)}>
                   {RESOLUTIONS.map((x, k) => (
                     <option key={x.label} value={k}>{k === 0 && auto ? tr("Match my clips ({size})", { size: `${auto.w}×${auto.h}` }) : tr(x.label)}</option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="ex-field">
                 <span>{tr("Frame rate")}</span>
-                <select value={fps} onChange={(e) => setFps(+e.target.value)}>
+                <Select value={fps} onChange={(e) => setFps(+e.target.value)}>
                   {FRAME_RATES.map((x) => (
                     <option key={x} value={x}>{x ? tr("{n} fps", { n: x }) : auto ? tr("Match my clips ({size})", { size: auto.fps }) : tr("Match my clips")}</option>
                   ))}
-                </select>
+                </Select>
               </label>
             </div>
             <div className="ex-field">
@@ -2026,11 +2027,11 @@ function ExportDialog({ project, name, total, missing, onExport, onClose }: { pr
             </div>
             <label className="ex-field">
               <span>{tr("Audio")}</span>
-              <select value={audioKbps} onChange={(e) => setAudioKbps(+e.target.value)}>
+              <Select value={audioKbps} onChange={(e) => setAudioKbps(+e.target.value)}>
                 <option value={128}>{tr("128 kbit/s (smaller)")}</option>
                 <option value={192}>{tr("192 kbit/s (recommended)")}</option>
                 <option value={320}>{tr("320 kbit/s (best)")}</option>
-              </select>
+              </Select>
             </label>
           </div>
           <aside className="ex-summary">
@@ -2168,11 +2169,11 @@ function ClipPanel({ x, y, list, i, project, t, nameOf, onList, onSeek, onDetach
         {b && (
           <section className="cp-section">
             <h4>{tr("Transition in")} <span className="muted small">· {tr("{n}s overlap", { n: b.len.toFixed(2) })}</span></h4>
-            <select value={m.transition} onChange={(e) => set({ transition: e.target.value })}>
+            <Select value={m.transition} onChange={(e) => set({ transition: e.target.value })}>
               {TRANSITIONS.map((x) => (
                 <option key={x.id} value={x.id}>{tr(x.label)}</option>
               ))}
-            </select>
+            </Select>
           </section>
         )}
         {!inClip ? (
@@ -2197,12 +2198,12 @@ function ClipPanel({ x, y, list, i, project, t, nameOf, onList, onSeek, onDetach
             ),
           )}
         {list === "video" && missing.length > 0 && (
-          <select className="cp-add" value="" onChange={(e) => e.target.value && set({ effects: [...effects, newEffect(e.target.value)] })}>
+          <Select className="cp-add" value="" onChange={(e) => e.target.value && set({ effects: [...effects, newEffect(e.target.value)] })}>
             <option value="">{tr("+ Add an effect…")}</option>
             {missing.map((d) => (
               <option key={d.type} value={d.type}>{tr(d.label)}</option>
             ))}
-          </select>
+          </Select>
         )}
 
       </div>
@@ -2313,12 +2314,12 @@ function PresetPicker({ type, onPick }: { type: string; onPick: (make: (s: numbe
   const list = PRESETS[type];
   if (!list?.length) return null;
   return (
-    <select className="cp-preset" value="" onChange={(e) => e.target.value && onPick(list[+e.target.value].make)} title={tr("One-click animations")}>
+    <Select className="cp-preset" value="" onChange={(e) => e.target.value && onPick(list[+e.target.value].make)} title={tr("One-click animations")}>
       <option value="">{tr("Presets…")}</option>
       {list.map((pr, k) => (
         <option key={pr.label} value={k}>{tr(pr.label)}</option>
       ))}
-    </select>
+    </Select>
   );
 }
 
@@ -2399,19 +2400,19 @@ function ProjectSettings({ project, onTitle, commit, onClose }: { project: Proje
         <h2 id="ps-title">{tr("Project settings")}</h2>
         <label className="ps-row">
           <span>{tr("Resolution")}</span>
-          <select value={res < 0 ? 0 : res} onChange={(e) => commit((p) => ({ ...p, width: RESOLUTIONS[+e.target.value].w, height: RESOLUTIONS[+e.target.value].h }))}>
+          <Select value={res < 0 ? 0 : res} onChange={(e) => commit((p) => ({ ...p, width: RESOLUTIONS[+e.target.value].w, height: RESOLUTIONS[+e.target.value].h }))}>
             {RESOLUTIONS.map((r, k) => (
               <option key={r.label} value={k}>{tr(r.label)}</option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="ps-row">
           <span>{tr("Frame rate")}</span>
-          <select value={project.fps ?? 0} onChange={(e) => commit((p) => ({ ...p, fps: +e.target.value }))}>
+          <Select value={project.fps ?? 0} onChange={(e) => commit((p) => ({ ...p, fps: +e.target.value }))}>
             {FRAME_RATES.map((f) => (
               <option key={f} value={f}>{f ? tr("{n} fps", { n: f }) : tr("Match my clips (30 or 60)")}</option>
             ))}
-          </select>
+          </Select>
         </label>
         <div className="ps-row">
           <span>{tr("Title card at the start")}</span>

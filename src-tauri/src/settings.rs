@@ -11,7 +11,7 @@ pub struct Settings {
     pub fps: u32,
     /// "games" (record only while a game runs) | "desktop" (always record `monitor`) | "off"
     pub capture_mode: String,
-    /// "quality" (constant quality, size varies) | "bitrate" (target `bitrate_mbps`)
+    /// "quality" (the `quality` preset's fixed bitrate, see `ffmpeg::preset_mbps`) | "bitrate" (custom `bitrate_mbps`)
     pub rate_control: String,
     pub bitrate_mbps: u32,
     /// "low" | "medium" | "high" | "ultra"
@@ -33,6 +33,8 @@ pub struct Settings {
     /// Empty string = default input device.
     pub mic_device: String,
     pub mic_volume: f32,
+    /// Master switch for the mic effects below (their own values are kept); off = the raw mic.
+    pub mic_effects: bool,
     /// Low-cut filter (~80 Hz) for rumble, desk thumps and breath pops.
     pub mic_high_pass: bool,
     /// RNNoise neural noise suppression (fans, keyboard, background).
@@ -61,6 +63,9 @@ pub struct Settings {
     pub buffer_location: String,
     /// Keep game and mic as extra audio tracks next to the mixed track.
     pub separate_audio_tracks: bool,
+    /// AAC bitrate (kbit/s) for each recorded audio track: 8 / 16 / 32 / 64 / 96 / 128 / 192 / 320
+    /// (16 and below are mono at a lower sample rate, see `ffmpeg::aac_args`).
+    pub audio_kbps: u32,
     /// Start with Windows (minimized to the tray).
     pub launch_at_startup: bool,
     /// Open to the tray instead of showing the window, even when launched by hand.
@@ -128,6 +133,7 @@ impl Default for Settings {
             mic_enabled: false,
             mic_device: String::new(),
             mic_volume: 1.0,
+            mic_effects: false,
             mic_high_pass: true,
             mic_noise_suppression: true,
             mic_gate: true,
@@ -144,6 +150,7 @@ impl Default for Settings {
             show_overlay: true,
             buffer_location: "disk".into(),
             separate_audio_tracks: false,
+            audio_kbps: 192,
             launch_at_startup: false,
             start_minimized: false,
             auto_update_check: true,
@@ -180,6 +187,10 @@ impl Settings {
                 if !s.contains("\"autoCleanup\"") {
                     v.auto_cleanup = v.storage_limit_gb > 0.0 || v.max_clip_age_days > 0;
                 }
+                // Saved before the effects switch existed: keep whatever effects were on.
+                if !s.contains("\"micEffects\"") {
+                    v.mic_effects = v.mic_high_pass || v.mic_noise_suppression || v.mic_gate;
+                }
                 Some(v)
             })
             .map(Self::sanitized)
@@ -198,6 +209,7 @@ impl Settings {
         self.replay_seconds = self.replay_seconds.clamp(5, 600);
         self.fps = self.fps.clamp(15, 240);
         self.bitrate_mbps = self.bitrate_mbps.clamp(2, 300);
+        self.audio_kbps = self.audio_kbps.clamp(8, 320);
         if !matches!(self.buffer_location.as_str(), "disk" | "memory") {
             self.buffer_location = "disk".into();
         }
@@ -221,9 +233,9 @@ impl Settings {
 
     pub fn mic_params(&self) -> crate::micfx::MicParams {
         crate::micfx::MicParams {
-            high_pass: self.mic_high_pass,
-            suppression: self.mic_noise_suppression,
-            gate: self.mic_gate,
+            high_pass: self.mic_effects && self.mic_high_pass,
+            suppression: self.mic_effects && self.mic_noise_suppression,
+            gate: self.mic_effects && self.mic_gate,
             gate_threshold_db: self.mic_gate_threshold_db,
             volume: self.mic_volume,
         }
@@ -234,7 +246,7 @@ impl Settings {
     /// (Which monitor to capture is decided by the capture director, not here.)
     pub fn capture_signature(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.buffer_location,
             self.replay_seconds,
             self.fps,
@@ -250,7 +262,8 @@ impl Settings {
             self.mic_device,
             self.system_audio_device,
             self.system_volume,
-            self.ffmpeg_path
+            self.ffmpeg_path,
+            self.audio_kbps
         )
     }
 }
@@ -277,5 +290,24 @@ mod onboarding_tests {
         let s = Settings { onboarded: false, ..Default::default() };
         s.save(&p).unwrap();
         assert!(!Settings::load(&p).onboarded);
+    }
+
+    #[test]
+    fn mic_effects_switch() {
+        let dir = std::env::temp_dir().join("klipno_mic_effects_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.json");
+        // New installs start with effects off: the raw mic, whatever the effects' own values.
+        let fresh = Settings::default();
+        assert!(!fresh.mic_effects);
+        let m = fresh.mic_params();
+        assert!(!m.high_pass && !m.suppression && !m.gate);
+        // Settings from before the switch keep their effects.
+        std::fs::write(&p, r#"{"micNoiseSuppression":true,"micGate":false,"micHighPass":false}"#).unwrap();
+        let old = Settings::load(&p);
+        assert!(old.mic_effects && old.mic_params().suppression && !old.mic_params().gate);
+        // Saved with the switch off: stays off.
+        Settings { mic_effects: false, ..old }.save(&p).unwrap();
+        assert!(!Settings::load(&p).mic_effects);
     }
 }

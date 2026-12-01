@@ -186,4 +186,21 @@ mod tests {
         assert!(!looks_like_game(&fg(r"C:\Users\A\AppData\Local\Programs\Coffee\Coffee.exe", "Chrome_WidgetWin_1")));
         assert!(!looks_like_game(&fg(r"C:\Users\A\Downloads\Thing.exe", "X")));
     }
+
+    #[test]
+    fn ignored_apps_stay_ignored() {
+        let dir = std::env::temp_dir().join("klipno_games_ignore_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut list = GameList::load(dir.join("games.json"));
+        let gw2 = fg(r"G:\SteamLibrary\steamapps\common\Guild Wars 2\Gw2-64.exe", "ArenaNet_Gr_Window_Class");
+        assert!(list.classify(&gw2).is_some(), "detected and recorded");
+        list.update("gw2-64.exe", Some(false), None);
+        // Relaunched, even after Klipno restarts: not recorded, and not re-added as a new game.
+        let mut list = GameList::load(dir.join("games.json"));
+        assert_eq!(list.classify(&gw2), None);
+        assert_eq!(list.games.len(), 1);
+        // "Record again" undoes it.
+        list.update("gw2-64.exe", Some(true), None);
+        assert!(list.classify(&gw2).is_some());
+    }
 }

@@ -302,7 +302,8 @@ impl Recorder {
             ),
         };
         let mut graph = format!("{capture},setpts=(RTCTIME-{t0_us})/1000000/TB");
-        let chain = ffmpeg::capture_filter(&backend, settings.output_height);
+        let (size, scale_to) = output_size(settings, source);
+        let chain = ffmpeg::capture_filter(&backend, scale_to);
         if !chain.is_empty() {
             graph.push(',');
             graph.push_str(&chain);
@@ -320,12 +321,8 @@ impl Recorder {
         cmd.args(["-copyts"]);
         let fps = settings.fps.to_string();
         cmd.args(["-fps_mode:v", "cfr", "-r:v", &fps]);
-        let rate = if settings.rate_control == "bitrate" {
-            ffmpeg::Rate::Bitrate(settings.bitrate_mbps)
-        } else {
-            ffmpeg::Rate::Quality(&settings.quality)
-        };
-        cmd.args(ffmpeg::video_encoder_args(&backend, &settings.codec, rate, settings.fps, true));
+        crate::klog!("[capture] {}x{} @ {} fps", size.0, size.1, settings.fps);
+        cmd.args(ffmpeg::video_encoder_args(&backend, &settings.codec, record_rate(settings, size), settings.fps, true));
         let vring = Self::ring_output(&mut cmd, settings, &vdir, true);
         self.video = Some(Self::spawn_into(cmd, &vring, &vdir, Stdio::null()).context("failed to start ffmpeg (video)")?);
         self.video_ring = Some(vring);
@@ -344,7 +341,8 @@ impl Recorder {
             cmd.args(["-hide_banner", "-loglevel", "warning"]);
             cmd.args(["-f", "f32le", "-ar", &sr, "-ch_layout", "stereo", "-i", "pipe:0"]);
             // Sample n was captured at t0 + n/SR: the same origin as the video's RTCTIME stamps.
-            cmd.args(["-af", "asetpts=N/SR/TB", "-c:a", "aac", "-b:a", "192k"]);
+            cmd.args(["-af", "asetpts=N/SR/TB"]);
+            cmd.args(ffmpeg::aac_args(settings.audio_kbps, ":a"));
             let ring = Self::ring_output(&mut cmd, settings, &dir, false);
             let mut child = match Self::spawn_into(cmd, &ring, &dir, Stdio::piped()) {
                 Ok(c) => c,
@@ -537,7 +535,13 @@ impl Snapshot {
             c.arg(format!("-metadata:s:a:{i}")).arg(format!("handler_name={}", track_title(kind)));
         }
         c.args(["-to", &format!("{end:.3}")]);
-        c.args(["-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"]).arg(&step1);
+        // Key/mouse presses over the clip (from a second early: the cut lands on a keyframe
+        // before `cut`), for auto-edit to find the action. Buffer time -> unix time via t0.
+        let t0 = crate::activity::unix_secs(self.pressed_at) - self.pressed_clock - TS_OFFSET;
+        let input = crate::activity::counts(cut - 1.0 + t0, end + t0).iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        c.arg("-metadata").arg(format!("{}={input}", crate::activity::TAG));
+        // use_metadata_tags: MP4 drops custom tags without it (here and in every later rewrite).
+        c.args(["-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart+use_metadata_tags"]).arg(&step1);
         let o = c.stdin(Stdio::null()).output();
         match o {
             Ok(o) if o.status.success() => {}
@@ -567,13 +571,14 @@ impl Snapshot {
             if keep {
                 c.args(["-map", "0:a:0", "-map", "0:a:1"]);
             }
-            c.args(["-c:v", "copy", "-c:a", "copy", "-c:a:0", "aac", "-b:a:0", "192k"]);
+            c.args(["-c:v", "copy", "-c:a", "copy"]);
+            c.args(ffmpeg::aac_args(settings.audio_kbps, ":a:0"));
             c.args(["-metadata:s:a:0", "title=Game + Mic", "-metadata:s:a:0", "handler_name=Game + Mic"]);
             if keep {
                 c.args(["-metadata:s:a:1", "title=Game", "-metadata:s:a:1", "handler_name=Game"]);
                 c.args(["-metadata:s:a:2", "title=Mic", "-metadata:s:a:2", "handler_name=Mic"]);
             }
-            c.args(["-movflags", "+faststart"]).arg(&step2);
+            c.args(["-movflags", "+faststart+use_metadata_tags"]).arg(&step2);
             let o = c.stdin(Stdio::null()).output()?;
             if !o.status.success() {
                 return Err(anyhow!("FFmpeg failed to mix the audio: {}", stderr_tail(&o)));
@@ -606,6 +611,35 @@ impl Snapshot {
     }
 }
 
+/// Recording bitrate: a preset never goes over its fixed cap, so every clip at that preset comes
+/// out consistent; a custom bitrate (Advanced) may peak above its target in fast motion.
+/// `size` is the output's width and height (presets scale with it and the frame rate).
+fn record_rate(settings: &Settings, (w, h): (u32, u32)) -> ffmpeg::Rate<'static> {
+    if settings.rate_control == "bitrate" {
+        ffmpeg::Rate::Bitrate(settings.bitrate_mbps)
+    } else {
+        // NVENC measured ~5% over a VBR cap on busy footage: aim under so the output lands on it.
+        ffmpeg::Rate::Capped(ffmpeg::preset_kbps(&settings.quality, w, h, settings.fps) * 95 / 100)
+    }
+}
+
+/// The recording's width and height, and the height to scale to: 0 when none is set, or when the
+/// source is already that tall (scaling runs on the CPU, so it's skipped when it would change nothing).
+fn output_size(settings: &Settings, source: Source) -> ((u32, u32), u32) {
+    let known = match source {
+        Source::Monitor(i) => crate::winutil::outputs().into_iter().find(|o| o.index == i).map(|o| (o.width, o.height)),
+        Source::Region { w, h, .. } => Some((w, h)),
+        Source::Window(hwnd) => crate::winutil::window_region(hwnd).map(|r| (r.3, r.4)),
+    };
+    let (w, h) = known.unwrap_or((1920, 1080));
+    match settings.output_height {
+        0 => ((w, h), 0),
+        // Only trust a match when the source size is actually known.
+        oh if known.is_some() && oh == h => ((w, h), 0),
+        oh => ((w * oh / h.max(1), oh), oh),
+    }
+}
+
 /// Re-encodes the video of `input` with `card` shown during `spans` (seconds on its own
 /// timeline). Audio tracks are copied untouched, so nothing you heard is lost.
 fn cover_spans(backend: &str, settings: &Settings, tools: &Tools, input: &Path, spans: &[(f64, f64)], card: &Path, out: &Path) -> Result<SavedClip> {
@@ -630,13 +664,9 @@ fn cover_spans(backend: &str, settings: &Settings, tools: &Tools, input: &Path, 
     c.args(["-hide_banner", "-loglevel", "error", "-y", "-hwaccel", "auto", "-i"]).arg(input);
     c.args(["-loop", "1", "-framerate", &format!("{fps:.3}"), "-i"]).arg(card);
     c.args(["-filter_complex", &graph, "-map", "[v]", "-map", "0:a?", "-c:a", "copy"]);
-    let rate = if settings.rate_control == "bitrate" {
-        ffmpeg::Rate::Bitrate(settings.bitrate_mbps)
-    } else {
-        ffmpeg::Rate::Quality(&settings.quality)
-    };
+    let rate = record_rate(settings, (w, h));
     c.args(ffmpeg::video_encoder_args(backend, &settings.codec, rate, settings.fps, false));
-    c.args(["-movflags", "+faststart"]).arg(out);
+    c.args(["-movflags", "+faststart+use_metadata_tags"]).arg(out);
     let o = c.stdin(Stdio::null()).output()?;
     if !o.status.success() {
         return Err(anyhow!("FFmpeg failed to finish the clip: {}", stderr_tail(&o)));
@@ -684,22 +714,39 @@ mod tests {
         let game = make("system", &["-f", "lavfi", "-i", "sine=f=440:r=48000:d=14", "-ac", "2", "-c:a", "aac", "-output_ts_offset", "99"]);
         let mic = make("mic", &["-f", "lavfi", "-i", "sine=f=880:r=48000:d=14", "-ac", "2", "-c:a", "aac", "-output_ts_offset", "99"]);
         let settings = Settings { separate_audio_tracks: true, ..Default::default() };
+        let pressed_at = SystemTime::now() - std::time::Duration::from_secs(5);
         let snapshot = |away: Vec<(f64, f64)>| Snapshot {
             dir: root.join("saves"),
             id: format!("t{}", away.len()),
             video: video.clone(),
             audio: vec![("system", game.clone()), ("mic", mic.clone())],
             away,
-            pressed_at: SystemTime::now() - std::time::Duration::from_secs(5),
+            pressed_at,
             pressed_clock: 110.0,
             backend: "x264".into(),
             replay: 8.0,
             temps: Vec::new(),
         };
+        // Two key presses 2.2 s before the hotkey (clock 107.8): the clip ends at the press.
+        let press = crate::activity::unix_secs(pressed_at) - 2.2;
+        crate::activity::record(press);
+        crate::activity::record(press);
         for (name, away) in [("plain", vec![]), ("cut", vec![(104.0, 105.0)])] {
             let out = root.join(format!("{name}.mp4"));
             let saved = snapshot(away.clone()).finish(&settings, &tools, &out).expect("finish");
             let info = ffmpeg::probe(&tools.ffprobe, &out).unwrap();
+            let tag = std::process::Command::new(&tools.ffprobe)
+                .args(["-v", "error", "-show_entries", "format_tags=klipno_input", "-of", "csv=p=0"])
+                .arg(&out)
+                .output()
+                .unwrap();
+            let tag = String::from_utf8_lossy(&tag.stdout).trim().trim_matches('"').to_string();
+            let per = crate::activity::per_step(&tag, info.duration, 0.5);
+            let at = per.iter().position(|&x| x > 0.0).map(|i| info.duration - i as f64 * 0.5);
+            println!("   input tag {tag:?}; presses {at:?} s before the end");
+            assert_eq!(per.iter().sum::<f32>(), 2.0, "both presses tagged");
+            // Within one 0.5 s bin of where they were pressed.
+            assert!(at.is_some_and(|a| (2.2..=2.2 + 2.0 * crate::activity::BIN).contains(&a)), "presses land ~2.2 s before the end");
             println!("== {name}: {:.2}s, hidden {:.2}s", info.duration, saved.hidden_secs);
             // Where is the card? Per-frame average brightness:
             // the card is dark (< 40), the source is >= 60. Frames are 1/30 s apart.

@@ -540,17 +540,34 @@ pub fn loudest_window(values: &[f32], win: usize) -> usize {
     best
 }
 
-/// Start (seconds) of the loudest `len`-second stretch of mono `samples` at `rate` Hz; the
-/// middle of the clip when there's no sound to go by.
-pub fn best_moment(samples: &[f32], rate: f32, duration: f64, len: f64) -> f64 {
+/// Start (seconds) of the most intense `len`-second stretch: loudness of mono `samples` at
+/// `rate` Hz plus `input` (key/mouse presses per 0.1 s, empty when the clip has none), each
+/// scaled to its own peak so they count equally. The middle of the clip with neither to go by.
+pub fn best_moment(samples: &[f32], rate: f32, duration: f64, len: f64, input: &[f32]) -> f64 {
     let latest = (duration - len).max(0.0);
     let step = (rate * 0.1) as usize;
-    if samples.len() < step * 4 {
+    let mut rms: Vec<f32> = if samples.len() < step * 4 {
+        Vec::new()
+    } else {
+        samples.chunks(step).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect()
+    };
+    let has_input = input.iter().any(|&x| x > 0.0);
+    if rms.is_empty() && !has_input {
         return latest / 2.0;
     }
-    let rms: Vec<f32> = samples.chunks(step).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect();
+    let peak = |v: &[f32]| v.iter().cloned().fold(0.0f32, f32::max).max(1e-9);
+    let (pr, pi) = (peak(&rms), peak(input));
+    rms.resize(rms.len().max(input.len()), 0.0);
+    for (i, r) in rms.iter_mut().enumerate() {
+        *r = *r / pr + if has_input { input.get(i).copied().unwrap_or(0.0) / pi } else { 0.0 };
+    }
     let win = ((len / 0.1).round() as usize).max(1);
     (loudest_window(&rms, win) as f64 * 0.1).min(latest)
+}
+
+/// A saved clip's key/mouse activity per 0.1 s (see `activity`); empty for clips without it.
+fn input_activity(tools: &Tools, path: &Path, duration: f64) -> Vec<f32> {
+    crate::activity::read(tools, path).map_or_else(Vec::new, |tag| crate::activity::per_step(&tag, duration, 0.1))
 }
 
 /// Tempo and beat grid of mono `samples` at `rate` Hz. `known_bpm` skips tempo detection
@@ -746,6 +763,7 @@ pub fn auto(tools: &Tools, req: &AutoRequest, music: Option<(PathBuf, Option<f64
             decode_mono(tools, p, RATE)
         })
         .collect();
+    let inputs: Vec<Vec<f32>> = req.clips.iter().zip(&durations).map(|(p, &d)| input_activity(tools, p, d)).collect();
     progress(0.85, "Matching the beat…");
     let beats = match &music {
         Some((path, bpm)) => {
@@ -758,7 +776,7 @@ pub fn auto(tools: &Tools, req: &AutoRequest, music: Option<(PathBuf, Option<f64
         None => Beats { period: 0.5, phase: 0.0, duration: f64::MAX, energy: vec![1.0], hop: f64::MAX },
     };
     let title = req.title.as_ref().filter(|t| !t.text.trim().is_empty() || !t.subtitle.trim().is_empty());
-    let plan = plan(&durations, &beats, req.beats_per_clip, title.is_some(), |i, len| best_moment(&sounds[i], RATE as f32, durations[i], len))?;
+    let plan = plan(&durations, &beats, req.beats_per_clip, title.is_some(), |i, len| best_moment(&sounds[i], RATE as f32, durations[i], len, &inputs[i]))?;
     let has_music = music.is_some();
     let items = plan
         .segs
@@ -863,7 +881,7 @@ pub fn render_with(tools: &Tools, backend: &str, codec: &str, project: &Project,
         return Err(anyhow!("The timeline has no video"));
     }
     progress(0.0, "Preparing…");
-    let still = |w: u32, h: u32| ffmpeg::MediaInfo { duration: 0.0, width: w, height: h, fps: 0.0, has_audio: false, video_codec: String::new(), size: 0 };
+    let still = |w: u32, h: u32| ffmpeg::MediaInfo { duration: 0.0, width: w, height: h, fps: 0.0, has_audio: false, audio_tracks: 0, video_codec: String::new(), size: 0 };
     let infos: Vec<ffmpeg::MediaInfo> = project
         .video
         .iter()
@@ -1215,9 +1233,13 @@ mod tests {
         // A clip with a loud burst at 6 s: the 2 s highlight lands on it.
         let rate = 1000.0;
         let s: Vec<f32> = (0..10_000).map(|i| if (6000..7000).contains(&i) { 0.9 } else { 0.05 }).collect();
-        let start = best_moment(&s, rate, 10.0, 2.0);
+        let start = best_moment(&s, rate, 10.0, 2.0, &[]);
         assert!((5.0..=6.0).contains(&start), "{start}");
-        assert_eq!(best_moment(&[], rate, 10.0, 2.0), 4.0, "silent clips use the middle");
+        assert_eq!(best_moment(&[], rate, 10.0, 2.0, &[]), 4.0, "silent clips use the middle");
+        // A burst of presses at 1-3 s with steady sound: the input decides.
+        let flat = vec![0.5f32; (rate * 10.0) as usize];
+        let input: Vec<f32> = (0..100).map(|i| if (10..30).contains(&i) { 5.0 } else { 0.0 }).collect();
+        assert!((best_moment(&flat, rate, 10.0, 2.0, &input) - 1.0).abs() < 0.11, "input bursts count");
     }
 
     #[test]

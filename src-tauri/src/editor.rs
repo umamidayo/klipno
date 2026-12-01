@@ -37,6 +37,18 @@ pub struct ExportRequest {
     /// Fit the output under this many megabytes, re-encoding as needed.
     #[serde(default)]
     pub target_mb: Option<f64>,
+    /// Lower frame rate (0 = keep the source's).
+    #[serde(default)]
+    pub fps: u32,
+    /// Short fade from and to black (and silence) at the start and end.
+    #[serde(default)]
+    pub fade: bool,
+    /// Flip the picture left-right.
+    #[serde(default)]
+    pub mirror: bool,
+    /// Which audio track to keep (0 = the first: the game + mic mix in Klipno's clips).
+    #[serde(default)]
+    pub audio_track: u32,
     /// Replace the original file (it goes to the Recycle Bin) instead of saving a copy.
     #[serde(default)]
     pub replace_original: bool,
@@ -52,11 +64,23 @@ impl ExportRequest {
             || self.aspect != "original"
             || self.output_height != 0
             || self.target_mb.is_some()
+            || self.fps > 0
+            || self.fade
+            || self.mirror
+            || self.audio_track > 0
     }
 }
 
 pub fn export(tools: &Tools, backend: &str, codec: &str, req: &ExportRequest, progress: impl Fn(f64)) -> Result<PathBuf> {
-    let segs: Vec<Range> = req.segments.iter().filter(|r| r.end - r.start > 0.05).cloned().collect();
+    // Saved clips can carry audio before/after the first/last video frame; keep only what has
+    // picture, or the extra audio shows over a frozen frame and pushes the streams apart.
+    let (vs, vd) = ffmpeg::probe_video_span(&tools.ffprobe, &req.input).unwrap_or((0.0, f64::MAX));
+    let segs: Vec<Range> = req
+        .segments
+        .iter()
+        .map(|r| Range { start: r.start.max(vs), end: r.end.min(vs + vd) })
+        .filter(|r| r.end - r.start > 0.05)
+        .collect();
     if segs.is_empty() {
         return Err(anyhow!("Nothing to export — all of the clip has been cut"));
     }
@@ -207,13 +231,17 @@ fn precise_export(
     progress: &impl Fn(f64),
 ) -> Result<()> {
     let keep = segs.iter().map(|r| format!("between(t,{:.4},{:.4})", r.start, r.end)).collect::<Vec<_>>().join("+");
+    let pts = shift_expr(segs);
     let speed = req.speed.clamp(0.25, 4.0);
     let with_audio = info.has_audio && !req.mute;
     let size_kbps = size.map(|s| s.video_kbps(with_audio));
 
-    let mut v = format!("[0:v]select='{keep}',setpts=N/FRAME_RATE/TB");
+    let mut v = format!("[0:v]select='{keep}',setpts='{pts}'");
     if (speed - 1.0).abs() > 1e-3 {
         v.push_str(&format!(",setpts=PTS/{speed:.4}"));
+    }
+    if req.mirror {
+        v.push_str(",hflip");
     }
     if let Some((aw, ah)) = req.aspect.split_once(':').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))) {
         let (w, h) = (info.width as f64, info.height as f64);
@@ -227,6 +255,10 @@ fn precise_export(
     // Output height: the user's choice, lowered further if a size budget needs it.
     let mut height = req.output_height;
     let mut fps = info.fps.round().max(1.0) as u32;
+    if req.fps > 0 && req.fps < fps {
+        v.push_str(&format!(",fps={}", req.fps));
+        fps = req.fps;
+    }
     if let (Some(s), Some(k)) = (size, size_kbps) {
         let cap = s.max_height(k);
         if cap > 0 && info.height > cap && (height == 0 || height > cap) {
@@ -241,11 +273,20 @@ fn precise_export(
     if height > 0 {
         v.push_str(&format!(",scale=-2:{height}:flags=lanczos"));
     }
+    // Fades run on the output timeline (after cuts and speed): up to half a second, never more
+    // than a quarter of the clip.
+    let fade = (total / 4.0).min(0.5);
+    if req.fade && fade > 0.05 {
+        v.push_str(&format!(",fade=t=in:d={fade:.3},fade=t=out:st={:.3}:d={fade:.3}", total - fade));
+    }
     v.push_str(",format=yuv420p[v]");
 
     let mut graph = v;
     if with_audio {
-        let mut a = format!(";[0:a]aselect='{keep}',asetpts=N/SR/TB");
+        // async=1 fills/trims the few samples where whole audio frames straddle a cut.
+        // The chosen track, if the clip has it (separate-tracks clips: 1 = game, 2 = mic).
+        let track = if req.audio_track < info.audio_tracks { req.audio_track } else { 0 };
+        let mut a = format!(";[0:a:{track}]aselect='{keep}',asetpts='{pts}',aresample=async=1:first_pts=0");
         if (speed - 1.0).abs() > 1e-3 {
             // atempo accepts 0.5..2.0 per instance; chain for larger factors.
             let mut s = speed;
@@ -262,12 +303,19 @@ fn precise_export(
         if (req.volume - 1.0).abs() > 1e-3 {
             a.push_str(&format!(",volume={:.3}", req.volume.clamp(0.0, 4.0)));
         }
+        if req.fade && fade > 0.05 {
+            a.push_str(&format!(",afade=t=in:d={fade:.3},afade=t=out:st={:.3}:d={fade:.3}", total - fade));
+        }
         a.push_str("[a]");
         graph.push_str(&a);
     }
 
     let mut c = ffmpeg::command(&tools.ffmpeg);
-    c.args(["-hide_banner", "-loglevel", "error", "-y", "-hwaccel", "auto", "-i"]).arg(&req.input);
+    c.args(["-hide_banner", "-loglevel", "error", "-y", "-hwaccel", "auto"]);
+    // Only decode the span being kept: seek to the first range, stop after the last. -copyts keeps
+    // the source timestamps, so the select/setpts expressions above still line up.
+    let (from, to) = (segs[0].start, segs[segs.len() - 1].end);
+    c.args(["-copyts", "-ss", &format!("{from:.4}"), "-t", &format!("{:.4}", to - from + 0.1), "-i"]).arg(&req.input);
     c.args(["-filter_complex", &graph, "-map", "[v]"]);
     if with_audio {
         let ab = if size.is_some() { format!("{}k", SizeTarget::AUDIO_KBPS) } else { "192k".into() };
@@ -282,6 +330,16 @@ fn precise_export(
     c.args(ffmpeg::video_encoder_args(backend, codec, rate, fps, false));
     c.args(["-movflags", "+faststart"]);
     run_with_progress(c, out, total, progress)
+}
+
+/// setpts/asetpts expression moving the kept ranges back to back from 0. Both streams get the
+/// same shift (not each renumbered from its own first frame), so they stay in sync.
+fn shift_expr(segs: &[Range]) -> String {
+    let mut off = format!("{:.4}", segs[0].start);
+    for w in segs.windows(2) {
+        off.push_str(&format!("+gte(T,{:.4})*{:.4}", w[1].start, w[1].start - w[0].end));
+    }
+    format!("(T-({off}))/TB")
 }
 
 /// Runs an FFmpeg encode to `out`, reporting progress (0..1) from its `-progress` output
@@ -332,7 +390,7 @@ mod tests {
             segments: vec![Range { start: 0.5, end: 2.0 }, Range { start: 3.0, end: 5.0 }],
             speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
             output_height: 0, mode: "fast".into(), name: Some("probe fast".into()), target_mb: None, replace_original: false,
-            out_dir: None,
+            out_dir: None, fps: 0, fade: false, mirror: false, audio_track: 0,
         };
         let fast = export(&tools, "nvenc", "h264", &base, |_| {}).unwrap();
         let precise_req = ExportRequest {
@@ -347,6 +405,38 @@ mod tests {
             println!("OUT {} -> {}x{} {:.2}s audio={}", p.file_name().unwrap().to_string_lossy(), i.width, i.height, i.duration, i.has_audio);
             std::fs::remove_file(p).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::*;
+
+    #[test]
+    fn ranges_butt_together() {
+        let e = shift_expr(&[Range { start: 1.0, end: 2.0 }, Range { start: 5.0, end: 6.0 }]);
+        assert_eq!(e, "(T-(1.0000+gte(T,5.0000)*3.0000))/TB");
+    }
+
+    /// Exports `KLIPNO_SYNC_SRC` (a real clip) and checks audio and video come out the same length.
+    /// Run with: KLIPNO_SYNC_SRC=path cargo test sync_export_probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn sync_export_probe() {
+        let tools = ffmpeg::locate("").unwrap();
+        let input = PathBuf::from(std::env::var("KLIPNO_SYNC_SRC").unwrap());
+        let req = ExportRequest {
+            input, segments: vec![Range { start: 40.0, end: 44.0 }, Range { start: 50.0, end: 53.0 }],
+            speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
+            output_height: 0, mode: "precise".into(), name: Some("sync probe".into()), target_mb: None, replace_original: false, out_dir: None, fps: 0, fade: false, mirror: false, audio_track: 0,
+        };
+        let t = std::time::Instant::now();
+        let out = export(&tools, "auto", "h264", &req, |_| {}).unwrap();
+        println!("took {:?}", t.elapsed());
+        let o = std::process::Command::new(&tools.ffprobe)
+            .args(["-v", "error", "-show_entries", "stream=codec_type,start_time,duration", "-of", "csv=p=0"])
+            .arg(&out).output().unwrap();
+        println!("{}", String::from_utf8_lossy(&o.stdout));
     }
 }
 
@@ -375,7 +465,7 @@ mod size_tests {
             input: input.clone(),
             segments: vec![Range { start: 0.0, end: 30.0 }],
             speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
-            output_height: 0, mode: "precise".into(), name: None, target_mb: Some(10.0), replace_original: false, out_dir: None,
+            output_height: 0, mode: "precise".into(), name: None, target_mb: Some(10.0), replace_original: false, out_dir: None, fps: 0, fade: false, mirror: false, audio_track: 0,
         };
         let t = std::time::Instant::now();
         let out = export(&tools, "nvenc", "h264", &req, |_| {}).unwrap();
@@ -413,7 +503,7 @@ mod replace_tests {
             input: input.clone(),
             segments: vec![Range { start: 1.0, end: 3.0 }],
             speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
-            output_height: 0, mode: "precise".into(), name: None, target_mb: None, replace_original: true, out_dir: None,
+            output_height: 0, mode: "precise".into(), name: None, target_mb: None, replace_original: true, out_dir: None, fps: 0, fade: false, mirror: false, audio_track: 0,
         };
         let out = export(&tools, "nvenc", "h264", &req, |_| {}).unwrap();
         let files: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -422,5 +512,61 @@ mod replace_tests {
         assert_eq!(out, input);
         assert!((dur - 2.0).abs() < 0.1);
         assert_eq!(files, vec!["clip.mp4".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod quick_edit_tests {
+    use super::*;
+
+    /// Loudness (dB) of `file`'s only audio track around `hz`.
+    fn level_at(tools: &Tools, file: &Path, hz: u32) -> f64 {
+        let o = std::process::Command::new(&tools.ffmpeg)
+            .args(["-hide_banner", "-i"])
+            .arg(file)
+            .args(["-af", &format!("bandpass=f={hz}:width_type=h:w=60,volumedetect"), "-f", "null", "-"])
+            .output()
+            .unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        e.lines().find_map(|l| l.split("mean_volume:").nth(1)).and_then(|v| v.trim().trim_end_matches(" dB").parse().ok()).unwrap()
+    }
+
+    /// Average brightness (0-255) of the frame at `at` seconds.
+    fn luma_at(tools: &Tools, file: &Path, at: f64) -> f64 {
+        let o = std::process::Command::new(&tools.ffmpeg)
+            .args(["-v", "error", "-ss", &format!("{at:.3}"), "-i"])
+            .arg(file)
+            .args(["-frames:v", "1", "-vf", "scale=32:18,format=gray", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(!o.stdout.is_empty(), "no frame at {at:.2}s");
+        o.stdout.iter().map(|&b| b as f64).sum::<f64>() / o.stdout.len() as f64
+    }
+
+    /// Frame rate, fade, mirror and track choice on the 3-track clip from `recorder::tests::tone_probe`
+    /// (game = 440 Hz, mic = 880 Hz). Run tone_probe first, then:
+    /// cargo test quick_edits_probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn quick_edits_probe() {
+        let tools = ffmpeg::locate("").unwrap();
+        let input = std::env::temp_dir().join("klipno_tone_probe").join("plain.mp4");
+        assert_eq!(ffmpeg::probe(&tools.ffprobe, &input).unwrap().audio_tracks, 3, "needs the separate-tracks clip");
+        let req = ExportRequest {
+            input, segments: vec![Range { start: 1.0, end: 7.0 }],
+            speed: 1.0, volume: 1.0, mute: false, aspect: "original".into(), crop_pos: 0.5,
+            output_height: 0, mode: "precise".into(), name: Some("quick edits probe".into()), target_mb: None, replace_original: false,
+            out_dir: None, fps: 15, fade: true, mirror: true, audio_track: 2,
+        };
+        let out = export(&tools, "x264", "h264", &req, |_| {}).unwrap();
+        let i = ffmpeg::probe(&tools.ffprobe, &out).unwrap();
+        let (mic, game) = (level_at(&tools, &out, 880), level_at(&tools, &out, 440));
+        let (first, mid, last) = (luma_at(&tools, &out, 0.0), luma_at(&tools, &out, 3.0), luma_at(&tools, &out, i.duration - 0.15));
+        println!("OUT {:.2}s {:.1} fps, {} audio track(s); 880 Hz {mic:.1} dB vs 440 Hz {game:.1} dB; luma first {first:.0} mid {mid:.0} last {last:.0}", i.duration, i.fps, i.audio_tracks);
+        std::fs::remove_file(&out).ok();
+        assert!((i.fps - 15.0).abs() < 0.5, "frame rate");
+        assert_eq!(i.audio_tracks, 1);
+        assert!(mic > game + 10.0, "kept the mic track");
+        assert!(first < mid * 0.5 && last < mid * 0.5, "fades from and to black");
     }
 }

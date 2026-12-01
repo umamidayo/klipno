@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byHour, dayStart, inRange, perDay, perWeek, streak, topGames } from "../src/lib/stats.ts";
+import { byHour, dayStart, inRange, peakApm, perDay, perWeek, streak, topGames } from "../src/lib/stats.ts";
 
 const now = new Date(2026, 10, 24, 20, 0).getTime(); // Tue 24 Nov 2026, 20:00 local
 const at = (daysAgo: number, hour = 12) => {
@@ -43,4 +43,15 @@ test("hours and streaks", () => {
   assert.equal(streak([clip("A", 0), clip("A", 1), clip("A", 2), clip("A", 4)], now), 3);
   assert.equal(streak([clip("A", 1), clip("A", 2)], now), 2, "no clip yet today keeps yesterday's streak");
   assert.equal(streak([clip("A", 3)], now), 0);
+});
+
+test("peak APM finds the busiest 5 seconds", () => {
+  // 20 bins (10 s); 10 presses in bins 4-13 (2-7 s in): 10 presses / 5 s = 120 APM.
+  const bins = Array(20).fill(0);
+  for (let i = 4; i < 14; i++) bins[i] = 1;
+  bins[19] = 1; // a stray press at the end doesn't win
+  assert.deepEqual(peakApm(bins.join(",")), { apm: 120, fromEnd: 8 });
+  assert.equal(peakApm("0,0,0"), null, "no presses");
+  // Shorter than the window: rate over what there is (3 presses in 1 s).
+  assert.deepEqual(peakApm("1,2"), { apm: 180, fromEnd: 1 });
 });

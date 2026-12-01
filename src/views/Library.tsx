@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, cachedClipMeta, Clip, ClipMeta, clipTitle, errText, metaCache, metaKey, fileUrl, fmtSize, fmtTime, prettyHotkey, Status } from "../lib/api";
 import { Icon } from "../components/Icon";
+import { Select } from "../components/Select";
 import Player from "./Player";
+import Editor from "./Editor";
 import { useConfirm } from "../components/Confirm";
 import { ImportClips } from "../components/ImportClips";
 import type { ToastApi } from "../components/Toasts";
@@ -13,7 +15,6 @@ interface Props {
   status: Status | null;
   /** Path of a clip to open in the viewer on mount (e.g. coming back from the editor). */
   initialOpen?: string;
-  onEdit: (clip: Clip) => void;
   /** Opens the montage studio with these clips. */
   onMontage: (clips: string[]) => void;
   toasts: ToastApi;
@@ -41,9 +42,13 @@ function loadFilters(): Filters {
   }
 }
 
-export default function Library({ version, status, initialOpen, onEdit, onMontage, toasts }: Props) {
+export default function Library({ version, status, initialOpen, onMontage, toasts }: Props) {
   const [importing, setImporting] = useState(false);
   const [open, setOpen] = useState<string | null>(initialOpen ?? null);
+  /** Clip in the quick editor, shown over the library so closing it lands right back here. */
+  const [editing, setEditing] = useState<{ clip: Clip; fromViewer: boolean } | null>(null);
+  // The viewer closes while editing: it would hold the file open (blocking an overwrite) and keep playing.
+  const onEdit = (clip: Clip) => { setEditing({ clip, fromViewer: open !== null }); setOpen(null); };
   const confirm = useConfirm();
   const [clips, setClips] = useState<Clip[] | null>(null);
   const [query, setQuery] = useState("");
@@ -237,24 +242,24 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
 
       {clips && clips.length > 0 && (
         <div className="filter-bar">
-          <select value={filters.game} onChange={(e) => setFilter("game", e.target.value)} className={filters.game !== "*" ? "active" : ""}>
+          <Select value={filters.game} onChange={(e) => setFilter("game", e.target.value)} className={filters.game !== "*" ? "active" : ""}>
             <option value="*">{t("All games")}</option>
             {folders.map(([f, n]) => (
               <option key={f} value={f}>{(f || t("Unsorted")) + ` (${n})`}</option>
             ))}
-          </select>
-          <select value={filters.date} onChange={(e) => setFilter("date", e.target.value as Filters["date"])} className={filters.date !== "any" ? "active" : ""}>
+          </Select>
+          <Select value={filters.date} onChange={(e) => setFilter("date", e.target.value as Filters["date"])} className={filters.date !== "any" ? "active" : ""}>
             <option value="any">{t("Any date")}</option>
             <option value="today">{t("Today")}</option>
             <option value="week">{t("Past 7 days")}</option>
             <option value="month">{t("Past 30 days")}</option>
-          </select>
-          <select value={filters.size} onChange={(e) => setFilter("size", e.target.value as Filters["size"])} className={filters.size !== "any" ? "active" : ""}>
+          </Select>
+          <Select value={filters.size} onChange={(e) => setFilter("size", e.target.value as Filters["size"])} className={filters.size !== "any" ? "active" : ""}>
             <option value="any">{t("Any size")}</option>
             <option value="small">{t("Under 50 MB")}</option>
             <option value="medium">50 – 200 MB</option>
             <option value="large">{t("Over 200 MB")}</option>
-          </select>
+          </Select>
           <button className={`chip ${filters.fav ? "active" : ""}`} onClick={() => setFilter("fav", !filters.fav)} aria-pressed={filters.fav}>
             <span className={`fav-icon ${filters.fav ? "is-fav" : ""}`}><Icon name="star" size={14} /></span> {t("Favorites")}
           </button>
@@ -265,13 +270,13 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
               <button className="btn ghost small" onClick={() => { setFilters({ ...DEFAULT_FILTERS, sort: filters.sort }); setQuery(""); }}>{t("Clear")}</button>
             </>
           )}
-          <select value={filters.sort} onChange={(e) => setFilter("sort", e.target.value as Sort)}>
+          <Select value={filters.sort} onChange={(e) => setFilter("sort", e.target.value as Sort)}>
             <option value="newest">{t("Newest first")}</option>
             <option value="oldest">{t("Oldest first")}</option>
             <option value="largest">{t("Largest first")}</option>
             <option value="smallest">{t("Smallest first")}</option>
             <option value="name">{t("Name (A–Z)")}</option>
-          </select>
+          </Select>
           <div className="seg" role="group" aria-label={t("Card size")}>
             {(["s", "m", "l"] as const).map((d) => (
               <button key={d} className={density === d ? "on" : ""} onClick={() => setDensity(d)} title={t({ s: "Small cards", m: "Medium cards", l: "Large cards" }[d])}>
@@ -355,6 +360,10 @@ export default function Library({ version, status, initialOpen, onEdit, onMontag
           />
         );
       })()}
+
+      {editing && (
+        <Editor clip={editing.clip} instant={editing.fromViewer} onClose={() => setEditing(null)} toasts={toasts} />
+      )}
 
       <div className={`bulkbar ${selecting ? "show" : ""}`}>
         <strong>{t("{n} selected", { n: selected.size })}</strong>

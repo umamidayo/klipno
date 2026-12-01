@@ -113,6 +113,56 @@ fn cq(quality: &str, codec: &str) -> u32 {
     if codec == "av1" { base + 6 } else { base }
 }
 
+/// Bitrate cap (Mbit/s) of a recording preset at 1080p60. Ultra stops at movie quality (Blu-ray
+/// video peaks at 40); anything higher is a custom bitrate under Advanced.
+pub fn preset_mbps(quality: &str) -> u32 {
+    match quality {
+        "potato" => 4,
+        "low" => 8,
+        "medium" => 15,
+        "ultra" => 40,
+        _ => 25,
+    }
+}
+
+/// A preset's cap (kbit/s) for what's actually recorded: the 1080p60 figure scaled by pixel count
+/// ^0.75 and frame rate ^0.6 (bigger frames and neighbouring frames share detail, so bits grow
+/// slower than pixels). Ultra then lands near movie quality at any size: ~113 Mbps at 4K60, like
+/// a 4K Blu-ray. Must match `presetMbps` in Settings.tsx.
+pub fn preset_kbps(quality: &str, width: u32, height: u32, fps: u32) -> u32 {
+    let pixels = (width as f64 * height as f64 / (1920.0 * 1080.0)).powf(0.75);
+    let frames = (fps.max(1) as f64 / 60.0).powf(0.6);
+    ((preset_mbps(quality) as f64 * 1000.0 * pixels * frames).round() as u32).max(500)
+}
+
+#[cfg(test)]
+#[test]
+fn preset_scales_with_size_and_fps() {
+    assert_eq!(preset_kbps("high", 1920, 1080, 60), 25_000, "1080p60 is the reference");
+    assert_eq!(preset_kbps("ultra", 3840, 2160, 60) / 1000, 113, "4K Ultra ~ 4K Blu-ray");
+    assert_eq!(preset_kbps("high", 2560, 1440, 60) / 1000, 38);
+    assert_eq!(preset_kbps("high", 1920, 1080, 30) / 1000, 16);
+    assert_eq!(preset_kbps("high", 1920, 1080, 144) / 1000, 42);
+    assert_eq!(preset_kbps("potato", 320, 180, 30), 500, "never below 0.5 Mbps");
+}
+
+/// AAC encoder arguments for an audio bitrate, for the output streams matching `spec` ("" = all,
+/// ":a:0" = the first audio track). FFmpeg's AAC won't go below ~24 kbps at 48 kHz stereo, so the
+/// lowest bitrates also drop to mono and a lower sample rate (measured: 16k -> 16.6 kbps at
+/// 16 kHz mono, 8k -> 7.5 kbps at 8 kHz mono).
+pub fn aac_args(kbps: u32, spec: &str) -> Vec<String> {
+    let mut a = vec![format!("-c{spec}"), "aac".into(), format!("-b{spec}"), format!("{kbps}k")];
+    let low = match kbps {
+        0..=8 => Some(8000),
+        9..=16 => Some(16000),
+        _ => None,
+    };
+    if let Some(rate) = low {
+        a.extend([format!("-ac{spec}"), "1".into(), format!("-ar{spec}"), rate.to_string()]);
+    }
+    a
+}
+
 /// How the encoder spends bits.
 pub enum Rate<'a> {
     /// Constant quality preset ("low".."ultra"); file size varies with content.
@@ -219,6 +269,9 @@ pub struct MediaInfo {
     pub height: u32,
     pub fps: f64,
     pub has_audio: bool,
+    /// Number of audio tracks (Klipno's separate-tracks clips have 3: game + mic, game, mic).
+    #[serde(default)]
+    pub audio_tracks: u32,
     pub video_codec: String,
     pub size: u64,
 }
@@ -245,7 +298,10 @@ pub fn probe(ffprobe: &Path, file: &Path) -> Result<MediaInfo> {
                     info.fps = if d > 0.0 { n / d } else { 0.0 };
                 }
             }
-            Some("audio") => info.has_audio = true,
+            Some("audio") => {
+                info.has_audio = true;
+                info.audio_tracks += 1;
+            }
             _ => {}
         }
     }
