@@ -57,6 +57,7 @@ pub struct Settings {
     /// With `auto_cleanup`: remove clips older than this many days. 0 = off.
     pub max_clip_age_days: u32,
     pub hotkey: String,
+    pub screenshot_hotkey: String,
     /// Show the on-screen "recording" / "clip saved" notification.
     pub show_overlay: bool,
     /// "disk" (rolling segment files) | "memory" (nothing written until a clip is saved).
@@ -147,6 +148,7 @@ impl Default for Settings {
             max_clip_age_days: 0,
             // Alt+F10 is taken by NVIDIA Instant Replay on most GeForce machines.
             hotkey: "Alt+F8".into(),
+            screenshot_hotkey: "Alt+F7".into(),
             show_overlay: true,
             buffer_location: "disk".into(),
             separate_audio_tracks: false,

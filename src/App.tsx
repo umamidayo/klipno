@@ -63,6 +63,17 @@ export default function App() {
         pendingClips.current.delete(id);
         if (toastId === undefined || !toastRef.current.update(toastId, toast)) toastRef.current.push(toast);
       }),
+      listen<string>("screenshot-saved", ({ payload: path }) => {
+        toastRef.current.push({
+          kind: "success",
+          title: t("Screenshot saved"),
+          body: path.split(/[\\/]/).pop(),
+          action: { label: t("Show"), run: () => api.showInFolder(path) },
+        });
+      }),
+      listen<string>("screenshot-error", ({ payload }) => {
+        toastRef.current.push({ kind: "error", title: t("Couldn't save screenshot"), body: t(payload) });
+      }),
       listen("library-changed", () => setLibraryVersion((v) => v + 1)),
       listen<{ id: number; error: string }>("clip-error", (e) => {
         const toast = { kind: "error" as const, title: t("Couldn't save clip"), body: e.payload.error };
@@ -149,6 +160,17 @@ export default function App() {
           </div>
         )}
         <ModeMenu status={status} toasts={toasts} />
+        <button
+          className="btn ghost"
+          aria-label={t("Take screenshot")}
+          title={settings?.screenshotHotkey && !status?.hotkeyError
+            ? `${t("Take screenshot")} (${prettyHotkey(settings.screenshotHotkey)})`
+            : t("Take screenshot")}
+          disabled={!status || status.mode === "off" || (status.mode === "games" && !status.target)}
+          onClick={() => api.takeScreenshot().catch((e) => toasts.push({ kind: "error", title: t("Couldn't save screenshot"), body: errText(e) }))}
+        >
+          <Icon name="camera" />
+        </button>
         <button
           className="btn primary save-btn"
           onClick={saveNow}

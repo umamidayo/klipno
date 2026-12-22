@@ -3,6 +3,7 @@ import { api, cachedClipMeta, Clip, ClipMeta, clipTitle, errText, metaCache, met
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
 import Player from "./Player";
+import Screenshots from "./Screenshots";
 import Editor from "./Editor";
 import { useConfirm } from "../components/Confirm";
 import { ImportClips } from "../components/ImportClips";
@@ -46,6 +47,7 @@ function loadFilters(): Filters {
 
 export default function Library({ version, status, initialOpen, onMontage, onAddToEdit, toasts }: Props) {
   const [importing, setImporting] = useState(false);
+  const [showShots, setShowShots] = useState(false);
   const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   /** Clip in the quick editor, shown over the library so closing it lands right back here. */
   const [editing, setEditing] = useState<{ clip: Clip; fromViewer: boolean } | null>(null);
@@ -186,6 +188,7 @@ export default function Library({ version, status, initialOpen, onMontage, onAdd
   }, [selected, toasts, clear, confirm]);
 
   useEffect(() => {
+    if (showShots) return;
     const onKey = (e: KeyboardEvent) => {
       if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") || (e.key === "/" && (e.target as HTMLElement)?.tagName !== "INPUT")) {
         e.preventDefault();
@@ -202,10 +205,12 @@ export default function Library({ version, status, initialOpen, onMontage, onAdd
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectAll, clear, selecting, deleteSelected]);
+  }, [selectAll, clear, selecting, deleteSelected, showShots]);
 
   return (
-    <div className={`library ${selecting ? "selecting" : ""}`}>
+    <>
+    {showShots && <Screenshots onBack={() => setShowShots(false)} toasts={toasts} />}
+    <div className={`library ${selecting ? "selecting" : ""}`} style={showShots ? { display: "none" } : undefined}>
       {importing && <ImportClips onClose={() => setImporting(false)} toasts={toasts} />}
       <div className="lib-head">
         <div>
@@ -236,6 +241,9 @@ export default function Library({ version, status, initialOpen, onMontage, onAdd
         </button>
         <button className="btn ghost" onClick={() => setImporting(true)} title={t("Bring in clips from Medal, OBS, NVIDIA or any folder")}>
           <Icon name="download" /> {t("Import")}
+        </button>
+        <button className="btn ghost" onClick={() => setShowShots(true)}>
+          <Icon name="camera" /> {t("Screenshots")}
         </button>
         <button className="btn ghost" onClick={() => api.openClipsFolder()}>
           <Icon name="folder" /> {t("Open folder")}
@@ -389,6 +397,7 @@ export default function Library({ version, status, initialOpen, onMontage, onAdd
         </button>
       </div>
     </div>
+    </>
   );
 }
 

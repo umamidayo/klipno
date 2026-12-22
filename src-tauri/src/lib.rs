@@ -13,6 +13,7 @@ mod montage;
 mod mictest;
 mod recorder;
 mod ring;
+mod screenshots;
 mod settings;
 mod sounds;
 mod updates;
@@ -586,13 +587,60 @@ fn trigger_save(app: &AppHandle) {
     });
 }
 
-fn apply_hotkey(app: &AppHandle, hotkey: &str) -> CmdResult<()> {
+#[tauri::command]
+fn take_screenshot(app: AppHandle) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let st = state(&app);
+        let settings = st.settings.lock().unwrap().clone();
+        let target = st.target.lock().unwrap().clone();
+        let monitor = target.as_ref().and_then(|t| t.hmonitor);
+        let result = tools(&app).and_then(|tools| {
+            screenshots::capture(&tools.ffmpeg, &settings, target.as_ref()).map_err(err)
+        });
+        BUSY.store(false, Ordering::Release);
+        match result {
+            Ok(path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                overlay(&app, "saved", "Screenshot saved", &name, &[], monitor);
+                let _ = app.emit("screenshot-saved", path);
+            }
+            Err(message) => {
+                overlay(&app, "error", "Couldn't save screenshot", &message, &[], monitor);
+                let _ = app.emit("screenshot-error", message);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn list_screenshots(app: AppHandle) -> CmdResult<Vec<screenshots::Screenshot>> {
+    let dir = screenshots::directory(&state(&app).settings.lock().unwrap());
+    screenshots::list(&dir).map_err(err)
+}
+
+#[tauri::command]
+fn open_screenshots_folder(st: State<AppState>) -> CmdResult<()> {
+    let dir = screenshots::directory(&st.settings.lock().unwrap());
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    open_folder(dir)
+}
+
+fn apply_hotkeys(app: &AppHandle, settings: &Settings) -> CmdResult<()> {
     let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
+    gs.unregister_all().map_err(err)?;
+    let hotkey = settings.hotkey.as_str();
     let res = if hotkey.trim().is_empty() {
         Ok(())
     } else {
-        gs.register(hotkey).map_err(|e| {
+        gs.on_shortcut(hotkey, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                trigger_save(app);
+            }
+        }).map_err(|e| {
             if e.to_string().contains("already registered") {
                 format!("{hotkey} is already used by another app (e.g. NVIDIA Instant Replay uses Alt+F10). Pick a different hotkey in Settings.")
             } else {
@@ -600,6 +648,19 @@ fn apply_hotkey(app: &AppHandle, hotkey: &str) -> CmdResult<()> {
             }
         })
     };
+    let shot = settings.screenshot_hotkey.trim();
+    let screenshot = if shot.is_empty() {
+        Ok(())
+    } else if gs.is_registered(shot) {
+        Err("Choose different hotkeys for screenshots and clips.".to_string())
+    } else {
+        gs.on_shortcut(shot, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                take_screenshot(app.clone());
+            }
+        }).map_err(|e| format!("Couldn't register screenshot hotkey {shot}: {e}"))
+    };
+    let res = res.and(screenshot);
     if let Err(e) = &res {
         klog!("[hotkey] {e}");
     }
@@ -629,10 +690,14 @@ fn persist_settings(app: &AppHandle, new: Settings) -> CmdResult<Settings> {
     if new.clips_dir != old.clips_dir && IMPORT_RUNNING.load(Ordering::SeqCst) {
         return Err("The clips folder can't change while clips are being imported. Stop the import or let it finish first.".into());
     }
-    if new.hotkey != old.hotkey {
-        apply_hotkey(app, &new.hotkey)?;
+    let changed = new.hotkey != old.hotkey || new.screenshot_hotkey != old.screenshot_hotkey;
+    let register = if changed { apply_hotkeys(app, &new) } else { Ok(()) };
+    if let Err(e) = register.and_then(|_| new.save(&st.settings_path).map_err(err)) {
+        if changed {
+            let _ = apply_hotkeys(app, &old);
+        }
+        return Err(e);
     }
-    new.save(&st.settings_path).map_err(err)?;
     *st.settings.lock().unwrap() = new.clone();
     // Mic processing applies live to the running capture.
     *st.recorder.lock().unwrap().mic_params.write().unwrap() = new.mic_params();
@@ -1750,15 +1815,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, ev| {
-                    if ev.state == ShortcutState::Pressed {
-                        trigger_save(app);
-                    }
-                })
-                .build(),
-        )
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             if let Ok(dir) = app.path().app_log_dir() {
@@ -1792,7 +1849,7 @@ pub fn run() {
             });
             *state(&handle).recorder.lock().unwrap().mic_params.write().unwrap() = settings.mic_params();
             allow_asset_dirs(&handle, &settings);
-            if let Err(e) = apply_hotkey(&handle, &settings.hotkey) {
+            if let Err(e) = apply_hotkeys(&handle, &settings) {
                 klog!("{e}");
             }
             build_tray(&handle)?;
@@ -1863,6 +1920,9 @@ pub fn run() {
             set_monitor,
             get_status,
             save_clip,
+            take_screenshot,
+            list_screenshots,
+            open_screenshots_folder,
             list_sounds,
             running_apps,
             allow_sound_preview,

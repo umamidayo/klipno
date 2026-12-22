@@ -9,6 +9,17 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.11.0",
+    date: "2026-12-21",
+    headline: "Capture screenshots and browse them in your Library",
+    notes: [
+      { title: "Take a screenshot", text: "Press Alt+F7 or click the camera in the top bar to save a PNG of your current game or selected desktop display. You can change or clear the shortcut in Settings → General." },
+      { title: "Screenshot gallery", text: "Open Library → Screenshots to see your newest captures first, with dates and file sizes. New screenshots appear automatically." },
+      { title: "Browse at full size", text: "Click a thumbnail to open the viewer. Use the left and right arrow keys to browse, Escape to close, or Show in folder to find the PNG in File Explorer." },
+      { title: "Steadier recording", text: "Klipno now uses each frame's capture time to keep video in sync with audio when processing briefly slows down." },
+    ],
+  },
+  {
     version: "0.10.1",
     date: "2026-12-01",
     headline: "Auto-edit fixes, a step-by-step Auto-edit, and easier clip picking in the editor",

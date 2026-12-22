@@ -37,6 +37,7 @@ export interface Settings {
   autoCleanup: boolean;
   maxClipAgeDays: number;
   hotkey: string;
+  screenshotHotkey: string;
   showOverlay: boolean;
   bufferLocation: "disk" | "memory";
   separateAudioTracks: boolean;
@@ -194,6 +195,13 @@ export const micParamsOf = (s: Settings): MicParams => ({
   volume: s.micVolume,
 });
 
+export interface Screenshot {
+  path: string;
+  name: string;
+  size: number;
+  modified: number;
+}
+
 export interface Game {
   exe: string;
   name: string;
@@ -254,6 +262,9 @@ export const api = {
   setMonitor: (index: number) => invoke<void>("set_monitor", { index }),
   /** Same as the hotkey; the result arrives as a clip-saved / clip-error event. */
   saveClip: () => invoke<void>("save_clip"),
+  takeScreenshot: () => invoke<void>("take_screenshot"),
+  listScreenshots: () => invoke<Screenshot[]>("list_screenshots"),
+  openScreenshotsFolder: () => invoke<void>("open_screenshots_folder"),
   previewSound: (sound: ClipSound, path: string, volume: number) => invoke<void>("preview_sound", { sound, path, volume }),
   listSounds: () => invoke<SoundFile[]>("list_sounds"),
   soundPeaks: (path: string) => invoke<{ duration: number; peaks: number[] }>("sound_peaks", { path }),

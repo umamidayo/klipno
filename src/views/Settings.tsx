@@ -212,6 +212,12 @@ function GeneralPage({ draft, set }: PageProps) {
         <Field label="Clip hotkey" hint="Press it any time, even in-game, to save what just happened.">
           <HotkeyInput value={draft.hotkey} onChange={(v) => set("hotkey", v)} />
         </Field>
+        <Field label="Screenshot hotkey" hint="Save a PNG of the current game or desktop to the Screenshots folder.">
+          <div className="row">
+            <HotkeyInput value={draft.screenshotHotkey} onChange={(v) => set("screenshotHotkey", v)} />
+            {draft.screenshotHotkey && <button className="btn ghost small" onClick={() => set("screenshotHotkey", "")}>{t("Clear")}</button>}
+          </div>
+        </Field>
         <Field label="Language">
           <LanguageSelect value={draft.language} onChange={(v) => set("language", v)} />
         </Field>

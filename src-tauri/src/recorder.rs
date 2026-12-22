@@ -9,8 +9,8 @@
 //!   alone, 32-39 fps with an audio pipe, ~5 fps with bursty real-time audio).
 //! * **audio**: mixed PCM from `audio.rs` on stdin, encoded to AAC.
 //!
-//! Both are timestamped against one wall-clock origin `t0` (video via `RTCTIME`,
-//! audio by sample count), so they line up when a clip is saved by joining the
+//! Both streams share one origin `t0` (video via capture timestamps anchored at
+//! the first frame, audio by sample count), so they line up when a clip is saved by joining the
 //! newest segments of each ring and remuxing to MP4 — no re-encode.
 
 use crate::audio::{AudioCapture, AudioConfig, AudioSinks, SAMPLE_RATE};
@@ -35,6 +35,23 @@ pub enum Source {
     Window(isize),
     /// Part of a monitor (a windowed game's client area), cropped on the GPU by `ddagrab`.
     Region { output: u32, x: i32, y: i32, w: u32, h: u32 },
+}
+
+impl Source {
+    pub fn capture_graph(self, settings: &Settings) -> String {
+        let cursor = u8::from(settings.capture_cursor);
+        let fps = settings.fps;
+        match self {
+            Self::Monitor(idx) => format!("ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={cursor}"),
+            Self::Region { output, x, y, w, h } => format!(
+                "ddagrab=output_idx={output}:framerate={fps}:draw_mouse={cursor}:video_size={w}x{h}:offset_x={x}:offset_y={y}"
+            ),
+            // Keep the initial size when resized and round to even dimensions for the encoder.
+            Self::Window(hwnd) => format!(
+                "gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor={cursor}:resize_mode=scale_aspect:width=-2:height=-2"
+            ),
+        }
+    }
 }
 
 /// MPEG-TS adds this offset (2 x the default 0.7 s mux delay) to every timestamp, so time `t`
@@ -287,21 +304,9 @@ impl Recorder {
         let t0_us = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
 
         // ---- video
-        let cursor = if settings.capture_cursor { 1 } else { 0 };
-        let capture = match source {
-            Source::Monitor(idx) => format!("ddagrab=output_idx={idx}:framerate={}:draw_mouse={cursor}", settings.fps),
-            Source::Region { output, x, y, w, h } => format!(
-                "ddagrab=output_idx={output}:framerate={}:draw_mouse={cursor}:video_size={w}x{h}:offset_x={x}:offset_y={y}",
-                settings.fps
-            ),
-            // Keeps the first frame's size if the window is resized (letterboxed), and rounds
-            // to even dimensions for the encoder.
-            Source::Window(hwnd) => format!(
-                "gfxcapture=hwnd={hwnd}:max_framerate={}:capture_cursor={cursor}:resize_mode=scale_aspect:width=-2:height=-2",
-                settings.fps
-            ),
-        };
-        let mut graph = format!("{capture},setpts=(RTCTIME-{t0_us})/1000000/TB");
+        let capture = source.capture_graph(settings);
+        let timing = capture_timing(t0_us, settings.fps);
+        let mut graph = format!("{capture},{timing}");
         let (size, scale_to) = output_size(settings, source);
         let chain = ffmpeg::capture_filter(&backend, scale_to);
         if !chain.is_empty() {
@@ -316,11 +321,9 @@ impl Recorder {
             cmd.args(["-init_hw_device", "qsv=qsv@d3d"]);
         }
         cmd.args(["-filter_hw_device", "d3d", "-filter_complex", &graph, "-map", "[v]"]);
-        // Keep the absolute t0-relative stamps; otherwise FFmpeg shifts the first frame to 0
-        // and the video ends up early by however long capture took to start.
-        cmd.args(["-copyts"]);
-        let fps = settings.fps.to_string();
-        cmd.args(["-fps_mode:v", "cfr", "-r:v", &fps]);
+        // The fps filter already produces constant-rate frames. Preserve its first timestamp
+        // without padding the capture startup delay with copies of the first frame.
+        cmd.args(["-copyts", "-fps_mode:v", "passthrough"]);
         crate::klog!("[capture] {}x{} @ {} fps", size.0, size.1, settings.fps);
         cmd.args(ffmpeg::video_encoder_args(&backend, &settings.codec, record_rate(settings, size), settings.fps, true));
         let vring = Self::ring_output(&mut cmd, settings, &vdir, true);
@@ -340,7 +343,7 @@ impl Recorder {
             let mut cmd = ffmpeg::command(&tools.ffmpeg);
             cmd.args(["-hide_banner", "-loglevel", "warning"]);
             cmd.args(["-f", "f32le", "-ar", &sr, "-ch_layout", "stereo", "-i", "pipe:0"]);
-            // Sample n was captured at t0 + n/SR: the same origin as the video's RTCTIME stamps.
+            // Sample n was captured at t0 + n/SR, relative to the same origin as the video.
             cmd.args(["-af", "asetpts=N/SR/TB"]);
             cmd.args(ffmpeg::aac_args(settings.audio_kbps, ":a"));
             let ring = Self::ring_output(&mut cmd, settings, &dir, false);
@@ -674,6 +677,13 @@ fn cover_spans(backend: &str, settings: &Settings, tools: &Tools, input: &Path, 
     Ok(SavedClip { path: out.to_path_buf(), hidden_secs })
 }
 
+/// Anchor the first frame to the audio clock, then use capture timestamps. Sampling
+/// the wall clock on every frame turns processing stalls into artificial frame gaps.
+/// Resample once so genuine capture gaps still occupy their full duration.
+fn capture_timing(t0_us: u128, fps: u32) -> String {
+    format!("settb=AVTB,setpts='PTS-STARTPTS+if(eq(N,0),st(0,RTCTIME-{t0_us}),ld(0))',fps={fps}")
+}
+
 fn track_title(kind: &str) -> &'static str {
     if kind == "mic" { "Mic" } else { "Game" }
 }
@@ -681,6 +691,39 @@ fn track_title(kind: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Synthetic capture with a 300 ms startup delay and an optional 100 ms gap.
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn capture_timing_probe() {
+        let tools = ffmpeg::locate("").expect("ffmpeg");
+        // Simulate processing jitter independently of the source timestamps.
+        let timing = capture_timing(0, 60).replace("RTCTIME", "(300000+42000*eq(mod(N,90),30))");
+        for gap in [0, 100_000] {
+            let graph = format!(
+                "testsrc2=size=160x90:rate=60:duration=12,settb=AVTB,setpts='PTS+9000000+if(gte(N,360),{gap},0)',{timing}[v]"
+            );
+            let out = ffmpeg::command(&tools.ffmpeg)
+                .args(["-v", "error", "-nostdin", "-filter_complex", &graph, "-map", "[v]"])
+                .args(["-copyts", "-fps_mode:v", "passthrough", "-f", "framemd5", "-"])
+                .output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let output = String::from_utf8(out.stdout).unwrap();
+            let frames: Vec<_> = output.lines().filter(|line| line.starts_with("0,"))
+                .map(|line| {
+                    let fields: Vec<_> = line.split(',').map(str::trim).collect();
+                    (fields[2].parse::<usize>().unwrap(), fields[5])
+                }).collect();
+            let repeats = if gap == 0 { 0 } else { 6 };
+            assert_eq!(frames.len(), 720 + repeats);
+            for (i, &(pts, hash)) in frames.iter().enumerate() {
+                assert_eq!(pts, 18 + i);
+                if i > 0 {
+                    assert_eq!(hash == frames[i - 1].1, (360..360 + repeats).contains(&i), "frame {i}");
+                }
+            }
+        }
+    }
 
     /// Pipeline test with known audio (no capture): fake rings holding 12 s of video and two
     /// continuous tones, a tab-out at 4-5 s and a press at 10 s. Every second of every output

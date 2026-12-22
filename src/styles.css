@@ -272,6 +272,19 @@ h3 { font-size: 11px; margin: 0 0 10px; text-transform: uppercase; letter-spacin
 .empty-art { width: 84px; height: 84px; border-radius: 22px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); margin-bottom: 8px; }
 .empty p { max-width: 380px; line-height: 1.6; margin: 0; }
 
+.shots .lib-head { align-items: center; flex-wrap: wrap; }
+.shot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 16px; }
+.shot-card { min-width: 0; padding: 0; text-align: left; color: var(--text); cursor: pointer; }
+.shot-card .thumb { display: grid; place-items: center; }
+.shot-card .thumb img { object-fit: contain; }
+.shot-card .card-body, .shot-card .card-title { display: block; }
+.shot-viewer { width: 94vw; max-width: none; max-height: 92vh; padding: 0; border: 1px solid var(--border-strong); border-radius: 14px; color: var(--text); background: var(--surface); }
+.shot-viewer::backdrop { background: rgba(6, 7, 10, .85); backdrop-filter: blur(6px); }
+.shot-viewer .lb-head { white-space: nowrap; }
+.shot-stage { height: calc(92vh - 64px); display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; grid-template-rows: minmax(0, 1fr); place-items: center; background: #000; }
+.shot-stage img { width: 100%; height: 100%; object-fit: contain; }
+.shot-stage .lb-nav:disabled { opacity: .25; cursor: default; }
+
 /* ---------- editor */
 .editor { display: flex; flex-direction: column; height: 100%; }
 /* The quick editor opens as a card over the library, like the viewer. */
