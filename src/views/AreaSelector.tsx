@@ -40,6 +40,7 @@ export default function AreaSelector() {
   useEffect(() => {
     let disposed = false;
     let url: string | undefined;
+    let heartbeat: number | undefined;
     async function load() {
       // Defer the request past StrictMode's initial effect cleanup.
       await Promise.resolve();
@@ -55,6 +56,11 @@ export default function AreaSelector() {
       if (disposed) return;
       setRect(previous);
       setFrame({ url, width: image.naturalWidth, height: image.naturalHeight });
+      heartbeat = window.setInterval(() => {
+        if (!finishing.current) void invoke("area_heartbeat").catch(() => {
+          if (!disposed) finish(null, true);
+        });
+      }, 2000);
     }
     void load().catch(() => {
       if (disposed) return;
@@ -63,6 +69,7 @@ export default function AreaSelector() {
     });
     return () => {
       disposed = true;
+      window.clearInterval(heartbeat);
       if (url) URL.revokeObjectURL(url);
     };
   }, []);

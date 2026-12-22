@@ -96,10 +96,14 @@ fn encode(mut cmd: std::process::Command) -> Result<Vec<u8>> {
     let mut child = cmd.args(["-frames:v", "1", "-c:v", "png", "-compression_level", "3", "-f", "image2pipe", "pipe:1"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut stdout = child.stdout.take().context("Missing screenshot output")?;
-    let reader = std::thread::spawn(move || {
+    let reader = std::thread::Builder::new().name("klipno-screenshot-reader".into()).spawn(move || {
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
+    }).map_err(|e| {
+        let _ = child.kill();
+        let _ = child.wait();
+        e
+    }).context("Couldn’t start screenshot reader")?;
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -209,6 +213,27 @@ mod tests {
             assert!(save_capture(&settings, None, &png, Some(area)).is_err());
         }
         assert_eq!(list(&settings.screenshot_dir).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn alternating_area_and_fullscreen_saves_keep_independent_files() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.screenshot_dir = root.path().join("shots");
+        settings.screenshot_format = "png".into();
+        settings.screenshot_height = 0;
+        let png = sample_png(320, 180);
+        let mut saved = std::collections::HashMap::new();
+        for i in 0..40 {
+            let area = (i % 2 == 0).then_some([10, 20, 120, 80]);
+            let expected = if area.is_some() { (120, 80) } else { (320, 180) };
+            let path = save_capture(&settings, None, &png, area).unwrap();
+            assert!(saved.insert(path, expected).is_none());
+        }
+        assert_eq!(list(&settings.screenshot_dir).unwrap().len(), saved.len());
+        for (path, expected) in saved {
+            assert_eq!(image::image_dimensions(path).unwrap(), expected);
+        }
     }
 
     #[test]

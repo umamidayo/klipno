@@ -9,6 +9,15 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.13.1",
+    date: "2026-12-21",
+    headline: "Improved screenshot stability and recovery",
+    notes: [
+      { title: "Area capture recovery", text: "If the area selector stops responding, Klipno now cancels the selection after 15 seconds so you can take another screenshot. Esc also works independently of the selector interface." },
+      { title: "Capture reliability", text: "Klipno now handles failures when starting screenshot workers and notification timers, and records additional diagnostic information to help investigate capture problems." },
+    ],
+  },
+  {
     version: "0.13.0",
     date: "2026-12-21",
     headline: "Capture an area in one drag and bring screenshots into your edits",

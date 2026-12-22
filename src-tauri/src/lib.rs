@@ -190,12 +190,18 @@ fn overlay(app: &AppHandle, kind: &str, title: &str, body: &str, vars: &[(&str, 
     }
     let generation = st.overlay_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
-    std::thread::spawn(move || {
+    let timer = std::thread::Builder::new().name("klipno-overlay-timer".into()).spawn(move || {
         std::thread::sleep(Duration::from_millis(if interactive { 8000 } else { 4200 }));
         if state(&app).overlay_gen.load(Ordering::SeqCst) == generation {
             winutil::hide_window(hwnd);
         }
     });
+    if let Err(e) = timer {
+        klog!("[overlay] couldn't start notification timer: {e}");
+        if st.overlay_gen.load(Ordering::SeqCst) == generation {
+            winutil::hide_window(hwnd);
+        }
+    }
 }
 
 fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
@@ -639,10 +645,13 @@ fn wait_for_screenshot(app: &AppHandle, settings: &Settings, mode: &str, monitor
 fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::AcqRel) { return; }
-    std::thread::spawn(move || {
+    let caller = app.clone();
+    let worker = std::thread::Builder::new().name("klipno-screenshot".into()).spawn(move || {
+        let started = Instant::now();
         let st = state(&app);
         let settings = st.settings.lock().unwrap().clone();
         let mode = requested.unwrap_or(&settings.screenshot_mode);
+        crate::klog!("[screenshot] starting mode={mode} copy={}", settings.screenshot_copy);
         let target = st.target.lock().unwrap().clone();
         let monitor = if settings.capture_mode == "desktop" {
             winutil::outputs().into_iter().find(|o| o.index == settings.monitor).map(|o| o.monitor)
@@ -657,6 +666,7 @@ fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
             }
             if settings.capture_mode == "games" && *st.target.lock().unwrap() != target { return Ok(None); }
             let png = screenshots::capture(&tools(&app)?.ffmpeg, &settings, target.as_ref()).map_err(err)?;
+            crate::klog!("[screenshot] captured {} bytes in {} ms", png.len(), started.elapsed().as_millis());
             let (png, crop) = if mode == "area" {
                 let Some((frame, rect)) = area::select(&app, png, monitor, settings.remember_area)? else { return Ok(None) };
                 (frame, Some(rect))
@@ -667,6 +677,7 @@ fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
         })();
         match result {
             Ok(Some(path)) => {
+                crate::klog!("[screenshot] saved mode={mode} in {} ms", started.elapsed().as_millis());
                 if settings.screenshot_sound {
                     let samples = sounds::resolve(&settings.screenshot_sound_kind, &settings.screenshot_sound_path)
                         .unwrap_or_else(|_| sounds::builtin("shutter"));
@@ -690,14 +701,22 @@ fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
                     }
                 }
             }
-            Ok(None) => {}
+            Ok(None) => crate::klog!("[screenshot] cancelled mode={mode}"),
             Err(message) => {
+                crate::klog!("[screenshot] failed mode={mode}: {message}");
                 overlay(&app, "error", "Couldn't save screenshot", &message, &[], monitor);
                 let _ = app.emit("screenshot-error", message);
             }
         }
+        crate::klog!("[screenshot] finished in {} ms", started.elapsed().as_millis());
         BUSY.store(false, Ordering::Release);
     });
+    if let Err(e) = worker {
+        BUSY.store(false, Ordering::Release);
+        let message = format!("Couldn’t start screenshot worker: {e}");
+        crate::klog!("[screenshot] {message}");
+        let _ = caller.emit("screenshot-error", message);
+    }
 }
 
 #[tauri::command]
@@ -2044,6 +2063,7 @@ pub fn run() {
             take_screenshot,
             area::area_frame,
             area::area_ready,
+            area::area_heartbeat,
             area::area_finish,
             screenshots::copy_screenshots,
             screenshots::delete_screenshots,
