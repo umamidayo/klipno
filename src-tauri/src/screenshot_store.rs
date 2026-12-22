@@ -161,6 +161,15 @@ fn encode(dir: &Path, img: DynamicImage, fmt: ImageFormat) -> Result<NamedTempFi
         ImageFormat::Jpeg => image::codecs::jpeg::JpegEncoder::new_with_quality(output, 95)
             .encode_image(&img.into_rgb8())?,
         ImageFormat::WebP => DynamicImage::ImageRgba8(img.into_rgba8()).write_to(output, fmt)?,
+        ImageFormat::Png => {
+            use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+            use image::ImageEncoder;
+            use std::io::{BufWriter, Write};
+            let mut writer = BufWriter::with_capacity(128 * 1024, output);
+            PngEncoder::new_with_quality(&mut writer, CompressionType::Fast, FilterType::Sub)
+                .write_image(img.as_bytes(), img.width(), img.height(), img.color().into())?;
+            writer.flush()?;
+        }
         _ => img.write_to(output, fmt)?,
     }
     tmp.as_file().sync_all()?;
@@ -195,11 +204,21 @@ pub fn save_capture(settings: &Settings, target: Option<&Target>, png: &[u8], ar
     let fmt = format(&settings.screenshot_format)?;
     let ext = match fmt { ImageFormat::Jpeg => "jpg", ImageFormat::WebP => "webp", _ => "png" };
     let stamp = chrono::Local::now().format("Screenshot %Y-%m-%d %H-%M-%S%.3f").to_string();
-    let img = transform(png, area, settings.screenshot_height)?;
     check_directory(&dir)?;
     fs::create_dir_all(&dir)?;
     check_directory(&dir)?;
-    let tmp = encode(&dir, img, fmt)?;
+    // FFmpeg already produced a PNG. Keep it intact when no pixels need changing.
+    let tmp = if fmt == ImageFormat::Png && area.is_none() && settings.screenshot_height == 0 {
+        use std::io::Write;
+        image::ImageReader::with_format(std::io::Cursor::new(png), ImageFormat::Png).into_dimensions()?;
+        ensure!(png.ends_with(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"), "Incomplete screenshot PNG");
+        let mut tmp = NamedTempFile::new_in(&dir)?;
+        tmp.as_file_mut().write_all(png)?;
+        tmp.as_file().sync_all()?;
+        tmp
+    } else {
+        encode(&dir, transform(png, area, settings.screenshot_height)?, fmt)?
+    };
     let details = Details {
         game: target.map_or_else(|| "Desktop".to_owned(), |t| t.label.clone()),
         favorite: false,

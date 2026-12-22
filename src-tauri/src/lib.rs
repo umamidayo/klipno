@@ -604,7 +604,7 @@ fn trigger_save(app: &AppHandle) {
 
 #[tauri::command]
 fn take_screenshot(app: AppHandle) {
-    start_screenshot(app, None);
+    start_screenshot(app, None, false);
 }
 
 fn screenshot_delay(settings: &Settings, mode: &str) -> u32 {
@@ -642,7 +642,7 @@ fn wait_for_screenshot(app: &AppHandle, settings: &Settings, mode: &str, monitor
     proceed
 }
 
-fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
+fn start_screenshot(app: AppHandle, requested: Option<&'static str>, hotkey: bool) {
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::AcqRel) { return; }
     let caller = app.clone();
@@ -651,21 +651,30 @@ fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
         let st = state(&app);
         let settings = st.settings.lock().unwrap().clone();
         let mode = requested.unwrap_or(&settings.screenshot_mode);
-        crate::klog!("[screenshot] starting mode={mode} copy={}", settings.screenshot_copy);
-        let target = st.target.lock().unwrap().clone();
+        crate::klog!("[screenshot] starting mode={mode} hotkey={hotkey} copy={}", settings.screenshot_copy);
+        let focused = if hotkey { screenshots::hotkey_target(&st, &settings) } else { Ok(None) };
+        let target = focused.as_ref().ok().and_then(|t| t.clone())
+            .or_else(|| st.target.lock().unwrap().clone());
         let monitor = if settings.capture_mode == "desktop" {
             winutil::outputs().into_iter().find(|o| o.index == settings.monitor).map(|o| o.monitor)
         } else {
             target.as_ref().and_then(|t| t.hmonitor)
         };
         let result = (|| -> CmdResult<Option<PathBuf>> {
+            let focused = focused.map_err(err)?;
             if !wait_for_screenshot(&app, &settings, mode, monitor) { return Ok(None); }
             let current = st.settings.lock().unwrap().clone();
-            if current.capture_mode != settings.capture_mode || current.monitor != settings.monitor || screenshots::directory(&current) != screenshots::directory(&settings) {
+            if current.capture_mode != settings.capture_mode || current.game_capture != settings.game_capture || current.monitor != settings.monitor || screenshots::directory(&current) != screenshots::directory(&settings) {
                 return Ok(None);
             }
-            if settings.capture_mode == "games" && *st.target.lock().unwrap() != target { return Ok(None); }
+            if let Some(active) = &focused {
+                if !screenshots::still_focused(active) { return Ok(None); }
+                if active.exe.as_deref().is_some_and(|exe| st.games.lock().unwrap().get(exe).is_some_and(|g| !g.enabled)) { return Ok(None); }
+            } else if settings.capture_mode == "games" && *st.target.lock().unwrap() != target {
+                return Ok(None);
+            }
             let png = screenshots::capture(&tools(&app)?.ffmpeg, &settings, target.as_ref()).map_err(err)?;
+            if focused.as_ref().is_some_and(|active| !screenshots::still_focused(active)) { return Ok(None); }
             crate::klog!("[screenshot] captured {} bytes in {} ms", png.len(), started.elapsed().as_millis());
             let (png, crop) = if mode == "area" {
                 let Some((frame, rect)) = area::select(&app, png, monitor, settings.remember_area)? else { return Ok(None) };
@@ -763,7 +772,7 @@ fn apply_hotkeys(app: &AppHandle, settings: &Settings) -> CmdResult<()> {
         } else {
             gs.on_shortcut(shot, move |app, _, event| {
                 if event.state == ShortcutState::Pressed {
-                    start_screenshot(app.clone(), mode);
+                    start_screenshot(app.clone(), mode, true);
                 }
             }).map_err(|e| format!("Couldn't register screenshot hotkey {shot}: {e}"))
         };

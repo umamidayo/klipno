@@ -57,6 +57,55 @@ pub fn list(dir: &Path) -> Result<Vec<Screenshot>> {
     Ok(shots)
 }
 
+fn focused_target(fg: &winutil::Foreground, label: String, source: Source) -> Target {
+    Target {
+        label,
+        monitor: match source {
+            Source::Monitor(output) | Source::Region { output, .. } => output,
+            Source::Window(_) => 0,
+        },
+        pid: Some(fg.pid),
+        exe: Some(fg.exe.clone()),
+        hmonitor: Some(fg.monitor),
+        window: Some(fg.hwnd),
+        source,
+        track_focus: false,
+    }
+}
+
+fn screenshot_label(fg: &winutil::Foreground, games: &crate::GameList) -> Result<Option<String>> {
+    if let Some(game) = games.get(&fg.exe) {
+        if !game.enabled { bail!("This app is ignored in Games settings"); }
+        return Ok(Some(game.name.clone()));
+    }
+    // Explicit fullscreen screenshots must not enroll an app in automatic recording.
+    Ok(fg.fullscreen.then(|| fg.exe.trim_end_matches(".exe").to_owned()))
+}
+
+pub(super) fn hotkey_target(st: &crate::AppState, settings: &Settings) -> Result<Option<Target>> {
+    if settings.capture_mode != "games" { return Ok(None); }
+    let Some(fg) = winutil::foreground() else { return Ok(None) };
+    let Some(label) = screenshot_label(&fg, &st.games.lock().unwrap())? else { return Ok(None) };
+    let window_only = settings.game_capture == "window" && !st.window_fallback.lock().unwrap().contains(&fg.pid);
+    let selected = if window_only && winutil::borderless_window_capture() {
+        Source::Window(fg.hwnd)
+    } else if window_only {
+        match winutil::window_region(fg.hwnd).context("Screenshot window unavailable")? {
+            (output, _, _, _, _, true) => Source::Monitor(output),
+            (output, x, y, w, h, false) => Source::Region { output, x, y, w, h },
+        }
+    } else {
+        Source::Monitor(winutil::output_for_monitor(fg.monitor).context("Screenshot monitor unavailable")?)
+    };
+    Ok(Some(focused_target(&fg, label, selected)))
+}
+
+pub(super) fn still_focused(target: &Target) -> bool {
+    winutil::foreground().is_some_and(|fg| {
+        Some(fg.pid) == target.pid && Some(fg.hwnd) == target.window && Some(fg.monitor) == target.hmonitor
+    })
+}
+
 fn source(settings: &Settings, target: Option<&Target>) -> Result<Source> {
     match settings.capture_mode.as_str() {
         "desktop" => Ok(Source::Monitor(settings.monitor)),
@@ -93,7 +142,7 @@ pub fn capture(exe: &Path, settings: &Settings, target: Option<&Target>) -> Resu
 
 fn encode(mut cmd: std::process::Command) -> Result<Vec<u8>> {
     use std::io::Read;
-    let mut child = cmd.args(["-frames:v", "1", "-c:v", "png", "-compression_level", "3", "-f", "image2pipe", "pipe:1"])
+    let mut child = cmd.args(["-frames:v", "1", "-c:v", "png", "-compression_level", "1", "-f", "image2pipe", "pipe:1"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut stdout = child.stdout.take().context("Missing screenshot output")?;
     let reader = std::thread::Builder::new().name("klipno-screenshot-reader".into()).spawn(move || {
@@ -108,7 +157,7 @@ fn encode(mut cmd: std::process::Command) -> Result<Vec<u8>> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(15)),
+            Ok(None) if start.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(4)),
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -302,6 +351,41 @@ mod tests {
         assert_eq!(shots[0].size, 6);
         assert_eq!(shots[1].path, dir.join("one.png"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fullscreen_ide_hotkey_uses_focused_window_without_registering_a_game() {
+        let root = tempfile::tempdir().unwrap();
+        let mut games = crate::GameList::load(root.path().join("games.json"));
+        let mut fg = winutil::Foreground {
+            hwnd: 42, pid: 123, exe_path: r"C:\Apps\Code.exe".into(), exe: "code.exe".into(),
+            title: "private document".into(), fullscreen: true, monitor: 7, class: "Chrome_WidgetWin_1".into(),
+        };
+        assert!(games.classify(&fg).is_none());
+        let label = screenshot_label(&fg, &games).unwrap().unwrap();
+        let target = focused_target(&fg, label, Source::Window(fg.hwnd));
+        assert_eq!(target.source, Source::Window(42));
+        assert_eq!(target.hmonitor, Some(7));
+        assert_eq!(target.label, "code");
+        assert!(games.games.is_empty());
+        fg.fullscreen = false;
+        assert!(screenshot_label(&fg, &games).unwrap().is_none());
+        games.add_manual(Path::new(&fg.exe_path)).unwrap();
+        games.update(&fg.exe, Some(false), None);
+        fg.fullscreen = true;
+        assert!(screenshot_label(&fg, &games).is_err());
+    }
+
+    #[test]
+    fn original_png_is_preserved_and_truncated_frames_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.screenshot_dir = root.path().join("shots");
+        let png = sample_png(240, 135);
+        let path = save_capture(&settings, None, &png, None).unwrap();
+        assert_eq!(fs::read(path).unwrap(), png);
+        assert!(save_capture(&settings, None, &png[..png.len()-12], None).is_err());
+        assert_eq!(list(&settings.screenshot_dir).unwrap().len(), 1);
     }
 
     #[test]

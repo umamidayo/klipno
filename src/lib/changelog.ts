@@ -9,6 +9,15 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.13.2",
+    date: "2026-12-21",
+    headline: "Faster screenshots and improved background hotkeys",
+    notes: [
+      { title: "Background hotkeys", text: "In Games mode, screenshot hotkeys can capture the focused fullscreen app, including IDEs, while Klipno is minimized or in the tray. This does not add the app to automatic recording. Ignored apps and Off mode remain respected." },
+      { title: "Faster screenshots", text: "Area and fullscreen captures use faster PNG compression. Original-size fullscreen PNGs now save directly without decoding and encoding the same image twice." },
+    ],
+  },
+  {
     version: "0.13.1",
     date: "2026-12-21",
     headline: "Improved screenshot stability and recovery",
