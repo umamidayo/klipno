@@ -11,6 +11,7 @@ import { Toasts, useToasts } from "./components/Toasts";
 import { Icon } from "./components/Icon";
 import { WindowControls } from "./components/TitleBar";
 import { ModeMenu } from "./components/ModeMenu";
+import { ScreenshotMenu } from "./components/ScreenshotMenu";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import logo from "./assets/klipno.svg";
 import { t } from "./lib/i18n";
@@ -34,6 +35,7 @@ export default function App() {
   const [libraryVersion, setLibraryVersion] = useState(0);
   /** Counts saves (button or hotkey); each new value replays the Save clip button's snip effect. */
   const [snips, setSnips] = useState(0);
+  const [captures, setCaptures] = useState(0);
   const toasts = useToasts();
   const toastRef = useRef(toasts);
   toastRef.current = toasts;
@@ -63,12 +65,14 @@ export default function App() {
         pendingClips.current.delete(id);
         if (toastId === undefined || !toastRef.current.update(toastId, toast)) toastRef.current.push(toast);
       }),
-      listen<string>("screenshot-saved", ({ payload: path }) => {
+      listen<[string, boolean]>("screenshot-saved", ({ payload: [path, area] }) => {
+        setCaptures((n) => n + 1);
         toastRef.current.push({
           kind: "success",
           title: t("Screenshot saved"),
           body: path.split(/[\\/]/).pop(),
-          action: { label: t("Show"), run: () => api.showInFolder(path) },
+          areaPath: area ? path : undefined,
+          action: area ? undefined : { label: t("Show"), run: () => api.showInFolder(path) },
         });
       }),
       listen<[string, boolean]>("open-screenshot", ({ payload: [path, edit] }) => {
@@ -168,6 +172,7 @@ export default function App() {
           </div>
         )}
         <ModeMenu status={status} toasts={toasts} />
+        <div className="camera-group">
         <button
           className="btn ghost"
           aria-label={t("Take screenshot")}
@@ -175,8 +180,12 @@ export default function App() {
           disabled={!status || status.mode === "off" || (status.mode === "games" && !status.target)}
           onClick={() => api.takeScreenshot().catch((e) => toasts.push({ kind: "error", title: t("Couldn't save screenshot"), body: errText(e) }))}
         >
-          <Icon name="camera" />
+          <span key={captures} className={captures ? "camera-lens captured" : "camera-lens"} aria-hidden="true">
+            <Icon name="camera" size={19} />
+          </span>
         </button>
+        {settings && <ScreenshotMenu settings={settings} onSaved={setSettings} toasts={toasts} />}
+        </div>
         <button
           className="btn primary save-btn"
           onClick={saveNow}
@@ -258,7 +267,7 @@ export default function App() {
             toasts={toasts}
           />
         )}
-        {!onboarding && view.name === "settings" && <SettingsView status={status} toasts={toasts} onSaved={setSettings} />}
+        {!onboarding && view.name === "settings" && <SettingsView status={status} camera={settings} toasts={toasts} onSaved={setSettings} />}
         </ErrorBoundary>
       </main>
       <Toasts toasts={toasts} />

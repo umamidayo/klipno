@@ -96,7 +96,7 @@ function hotkeyConflict(draft: Settings) {
   return null;
 }
 
-export default function SettingsView({ status, toasts, onSaved }: { status: Status | null; toasts: ToastApi; onSaved?: (settings: Settings) => void }) {
+export default function SettingsView({ status, camera, toasts, onSaved }: { status: Status | null; camera?: Settings | null; toasts: ToastApi; onSaved?: (settings: Settings) => void }) {
   const [page, setPage] = useState<Page>("general");
   const [saved, setSaved] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
@@ -119,6 +119,17 @@ export default function SettingsView({ status, toasts, onSaved }: { status: Stat
   useEffect(() => () => void (savedRef.current && applyTheme(savedRef.current, true)), []);
 
   // Clip length and display can also change from the Recording menu: take them, so saving here doesn't undo them.
+  useEffect(() => {
+    const previous = savedRef.current;
+    if (!camera || !previous) return;
+    const patch: Partial<Settings> = {};
+    if (camera.screenshotMode !== previous.screenshotMode) patch.screenshotMode = camera.screenshotMode;
+    if (camera.screenshotDelay !== previous.screenshotDelay) patch.screenshotDelay = camera.screenshotDelay;
+    if (camera.screenshotDelayScope !== previous.screenshotDelayScope) patch.screenshotDelayScope = camera.screenshotDelayScope;
+    if (!Object.keys(patch).length) return;
+    setSaved(s => s && { ...s, ...patch });
+    setDraft(d => d && { ...d, ...patch });
+  }, [camera?.screenshotMode, camera?.screenshotDelay, camera?.screenshotDelayScope]);
   const liveReplay = status?.replaySeconds;
   useEffect(() => {
     if (liveReplay === undefined || liveReplay === savedRef.current?.replaySeconds) return;
@@ -267,7 +278,7 @@ function GeneralPage({ draft, set }: PageProps) {
 
 const DELAYS = [0, 3, 5, 10];
 
-function ScreenshotDelay({ value, onChange }: { value: number; onChange: (seconds: number) => void }) {
+export function ScreenshotDelay({ value, onChange }: { value: number; onChange: (seconds: number) => void }) {
   const [text, setText] = useState(value ? String(value) : "");
   useEffect(() => setText(value ? String(value) : ""), [value]);
   const commit = () => {
@@ -340,9 +351,24 @@ function ScreenshotsPage({ draft, set, toasts }: PageProps) {
         <Field label="Show mouse cursor">
           <Toggle value={draft.screenshotCursor} onChange={(v) => set("screenshotCursor", v)} />
         </Field>
+      </Section>
+      <Section title="Shutter sound">
         <Field label="Shutter sound">
           <Toggle value={draft.screenshotSound} onChange={(v) => set("screenshotSound", v)} />
         </Field>
+        {draft.screenshotSound && (
+          <>
+            <div className="set-field block">
+              <SoundPicker screenshot draft={draft} set={set} toasts={toasts} />
+            </div>
+            <Field label="Sound volume">
+              <div className="row">
+                <input type="range" aria-label={t("Sound volume")} min={0} max={1} step={0.05} value={draft.screenshotSoundVolume} onChange={(e) => set("screenshotSoundVolume", +e.target.value)} />
+                <span className="value">{Math.round(draft.screenshotSoundVolume * 100)}%</span>
+              </div>
+            </Field>
+          </>
+        )}
       </Section>
       <Section title="Output">
         <Field label="Image format">
@@ -853,7 +879,12 @@ function NotificationsPage({ draft, saved, set, toasts }: PageProps) {
 const AUDIO_EXTS = ["mp3", "ogg", "oga", "opus", "wav", "flac", "m4a", "aac"];
 
 /** Built-in sounds plus the user's sound library: pick one, preview any, add or remove files. */
-function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "toasts">) {
+function SoundPicker({ draft, set, toasts, screenshot = false }: Pick<PageProps, "draft" | "set" | "toasts"> & { screenshot?: boolean }) {
+  const soundKey = screenshot ? "screenshotSoundKind" : "clipSound";
+  const pathKey = screenshot ? "screenshotSoundPath" : "clipSoundPath";
+  const sound = draft[soundKey];
+  const soundPath = draft[pathKey];
+  const volume = screenshot ? draft.screenshotSoundVolume : draft.clipSoundVolume;
   const [files, setFiles] = useState<SoundFile[]>([]);
   /** A picked file waiting in the trimmer. */
   const [trimming, setTrimming] = useState<string | null>(null);
@@ -861,10 +892,10 @@ function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "
   useEffect(() => void refresh(), []);
 
   const preview = (sound: ClipSound, path = "") =>
-    api.previewSound(sound, path, draft.clipSoundVolume).catch((e) => toasts.push({ kind: "error", title: t("Couldn't play that sound"), body: errText(e) }));
+    api.previewSound(sound, path, volume).catch((e) => toasts.push({ kind: "error", title: t("Couldn't play that sound"), body: errText(e) }));
   const pickFile = (path: string) => {
-    set("clipSound", "custom");
-    set("clipSoundPath", path);
+    set(soundKey, "custom");
+    set(pathKey, path);
   };
   const add = async () => {
     const f = await open({ filters: [{ name: t("Audio"), extensions: AUDIO_EXTS }] });
@@ -887,9 +918,13 @@ function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "
   const remove = async (path: string) => {
     try {
       await api.removeSound(path);
-      if (draft.clipSound === "custom" && draft.clipSoundPath === path) {
-        set("clipSound", "chime");
+      if (draft.clipSoundPath === path) {
+        if (draft.clipSound === "custom") set("clipSound", "chime");
         set("clipSoundPath", "");
+      }
+      if (draft.screenshotSoundPath === path) {
+        if (draft.screenshotSoundKind === "custom") set("screenshotSoundKind", "shutter");
+        set("screenshotSoundPath", "");
       }
       refresh();
     } catch (e) {
@@ -898,15 +933,15 @@ function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "
   };
 
   // A custom file chosen before the library existed still shows up, so it can be seen and changed.
-  const legacy = draft.clipSound === "custom" && draft.clipSoundPath && !files.some((f) => f.path === draft.clipSoundPath);
+  const legacy = sound === "custom" && soundPath && !files.some((f) => f.path === soundPath);
   const rows = [
-    ...CLIP_SOUNDS.map((b) => ({ key: b.id, label: t(b.label), desc: t(b.desc), on: draft.clipSound === b.id, pick: () => set("clipSound", b.id), play: () => preview(b.id), remove: undefined as (() => void) | undefined })),
-    ...files.map((f) => ({ key: f.path, label: f.name, desc: t("Your sound"), on: draft.clipSound === "custom" && draft.clipSoundPath === f.path, pick: () => pickFile(f.path), play: () => preview("custom", f.path), remove: () => remove(f.path) })),
-    ...(legacy ? [{ key: "legacy", label: draft.clipSoundPath.split(/[\\/]/).pop()!, desc: t("File outside the library"), on: true, pick: () => {}, play: () => preview("custom", draft.clipSoundPath), remove: undefined }] : []),
+    ...CLIP_SOUNDS.map((b) => ({ key: b.id, label: t(b.label), desc: t(b.desc), on: sound === b.id, pick: () => set(soundKey, b.id), play: () => preview(b.id), remove: undefined as (() => void) | undefined })),
+    ...files.map((f) => ({ key: f.path, label: f.name, desc: t("Your sound"), on: sound === "custom" && soundPath === f.path, pick: () => pickFile(f.path), play: () => preview("custom", f.path), remove: () => remove(f.path) })),
+    ...(legacy ? [{ key: "legacy", label: soundPath.split(/[\\/]/).pop()!, desc: t("File outside the library"), on: true, pick: () => {}, play: () => preview("custom", soundPath), remove: undefined }] : []),
   ];
 
   return (
-    <div className="sound-list" role="radiogroup" aria-label={t("Clip sound")}>
+    <div className="sound-list" role="radiogroup" aria-label={t(screenshot ? "Shutter sound" : "Clip sound")}>
       {rows.map((r) => (
         <div key={r.key} className={`sound-row ${r.on ? "on" : ""}`}>
           <button className="icon-btn" title={t("Preview {name}", { name: r.label })} onClick={r.play}><Icon name="play" /></button>
@@ -923,7 +958,7 @@ function SoundPicker({ draft, set, toasts }: Pick<PageProps, "draft" | "set" | "
         <div className="spacer" />
         <button className="btn ghost" onClick={add}><Icon name="plus" /> {t("Add sound file")}</button>
       </div>
-      {trimming && <SoundTrimmer path={trimming} volume={draft.clipSoundVolume} onCancel={() => setTrimming(null)} onAdd={importTrimmed} />}
+      {trimming && <SoundTrimmer path={trimming} volume={volume} onCancel={() => setTrimming(null)} onAdd={importTrimmed} />}
     </div>
   );
 }

@@ -70,6 +70,9 @@ pub struct Settings {
     pub screenshot_dir: PathBuf,
     pub screenshot_cursor: bool,
     pub screenshot_sound: bool,
+    pub screenshot_sound_kind: String,
+    pub screenshot_sound_path: String,
+    pub screenshot_sound_volume: f32,
     pub screenshot_copy: bool,
     pub screenshot_after: String,
     /// Show the on-screen "recording" / "clip saved" notification.
@@ -175,6 +178,9 @@ impl Default for Settings {
             screenshot_dir: PathBuf::new(),
             screenshot_cursor: true,
             screenshot_sound: false,
+            screenshot_sound_kind: "shutter".into(),
+            screenshot_sound_path: String::new(),
+            screenshot_sound_volume: 0.6,
             screenshot_copy: false,
             screenshot_after: "save".into(),
             show_overlay: true,
@@ -260,6 +266,10 @@ impl Settings {
         self.system_volume = self.system_volume.clamp(0.0, 4.0);
         self.mic_gate_threshold_db = self.mic_gate_threshold_db.clamp(-90.0, 0.0);
         self.clip_sound_volume = self.clip_sound_volume.clamp(0.0, 1.0);
+        self.screenshot_sound_volume = self.screenshot_sound_volume.clamp(0.0, 1.0);
+        if self.screenshot_sound_kind != "custom" && !crate::sounds::BUILTIN.contains(&self.screenshot_sound_kind.as_str()) {
+            self.screenshot_sound_kind = "shutter".into();
+        }
         self.storage_limit_gb = self.storage_limit_gb.max(0.0);
         if self.clip_sound != "custom" && !crate::sounds::BUILTIN.contains(&self.clip_sound.as_str()) {
             self.clip_sound = "chime".into();

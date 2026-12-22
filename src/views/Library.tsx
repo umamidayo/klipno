@@ -62,7 +62,7 @@ export default function Library({ version, status, initialOpen, initialShot, onM
     setImporting(false);
     setRequest(initialShot);
     setShowShots(true);
-  }, [initialShot?.path, initialShot?.edit]);
+  }, [initialShot]);
   const confirm = useConfirm();
   const [clips, setClips] = useState<Clip[] | null>(null);
   const [query, setQuery] = useState("");

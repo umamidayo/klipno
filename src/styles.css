@@ -136,6 +136,35 @@ h3 { font-size: 11px; margin: 0 0 10px; text-transform: uppercase; letter-spacin
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 55%, transparent); } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 
 .mode-menu { position: relative; flex-shrink: 0; }
+.camera-group {
+  display: flex; align-items: center; flex-shrink: 0; border-radius: 10px;
+  background: linear-gradient(125deg, var(--accent-soft), var(--surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, var(--border));
+}
+.camera-group > .btn { padding-inline: 12px; color: var(--accent); border-radius: 10px 0 0 10px; overflow: hidden; }
+.camera-group .camera-toggle { gap: 3px; padding-inline: 7px; font-size: 12px; border-left: 1px solid var(--border); border-radius: 0 10px 10px 0; }
+.camera-group .camera-toggle[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+.camera-lens { position: relative; display: grid; place-items: center; }
+.camera-lens.captured { animation: camera-snap .48s var(--ease); }
+.camera-lens.captured::after {
+  content: ""; position: absolute; width: 9px; height: 9px; border-radius: 50%; pointer-events: none;
+  background: currentColor; opacity: 0; animation: camera-flash .42s ease-out;
+}
+@keyframes camera-snap { 20% { transform: scale(.75); } 52% { transform: scale(1.18); color: var(--ok); } }
+@keyframes camera-flash { 15% { opacity: .85; } 100% { opacity: 0; transform: scale(5); } }
+@media (prefers-reduced-motion: no-preference) {
+  .camera-lens > svg, .camera-toggle > svg { transition: transform .18s var(--ease); }
+  .camera-group > .btn:enabled:hover .camera-lens > svg { transform: scale(1.12); }
+  .camera-group > .btn:enabled:active .camera-lens > svg { transform: scale(.88); }
+  .camera-toggle[aria-expanded="true"] > svg { transform: rotate(180deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .camera-lens.captured, .camera-lens.captured::after { animation: none; }
+}
+.camera-group .camera-menu { width: max-content; min-width: 310px; }
+.camera-menu fieldset { display: grid; gap: 9px; margin: 0; padding: 10px; border: 0; font-size: 13px; }
+.camera-menu .menu-clip-len { padding: 0; }
+.camera-menu .seg button { flex: 1; }
 /* Fits the 310px menu: tighter preset buttons and a narrow box, so "sec" stays inside. */
 /* Hold-to-confirm. Held: the item sinks a little, its icon pulses red, and a gradient bar with a
    glowing edge eases across it. Let go early: the bar drains back. Done: a quick red flash. */
@@ -493,6 +522,13 @@ h3 { font-size: 11px; margin: 0 0 10px; text-transform: uppercase; letter-spacin
 .toast-text span { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast-action { flex-shrink: 0; height: 28px; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--accent); font-weight: 600; font-size: 12.5px; cursor: pointer; }
 .toast-action:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.shot-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.shot-actions .toast-action { padding: 0 6px; font-size: 12px; background: var(--accent-soft); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shot-actions .toast-action:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.toast:has(.shot-actions) { width: min(410px, calc(100vw - 32px)); }
+.ov-card.area { padding: 9px 10px; gap: 8px; animation-delay: 0s, 7.7s; }
+.ov-card.area .shot-actions { flex-wrap: nowrap; }
+.ov-card.area .toast-action { flex-shrink: 1; }
 .toast-close { flex-shrink: 0; width: 24px; height: 24px; margin-left: -4px; opacity: .4; transition: opacity .15s; }
 .toast:hover .toast-close, .toast-close:focus-visible { opacity: 1; }
 .toast-working { position: absolute; left: 0; bottom: 0; width: 40%; height: 2px; background: linear-gradient(90deg, transparent, var(--kind), transparent); animation: toast-shimmer 1.4s ease-in-out infinite; }

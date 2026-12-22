@@ -6,9 +6,10 @@
 .shots .select-box { border: 0; padding: 0; }
 .shots .select-box:focus-visible { opacity: 1; }
 .shot-card .card-body { user-select: none; }
-.shot-card .card-title { min-width: 0; }
-.shot-card .card-meta { overflow: hidden; white-space: nowrap; }
-.shot-card .icon-btn { flex-shrink: 0; }
+.shot-card .card-top .card-title { display: flex; }
+.shot-card .rename { min-width: 0; user-select: text; }
+.shot-card .card-meta { flex-wrap: wrap; white-space: nowrap; }
+.shot-card .card-meta .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .shots .shot-bulk { width: min(820px, calc(100% - 32px)); flex-wrap: wrap; }
 .shots .shot-delete { color: var(--danger); }
 
@@ -23,7 +24,7 @@
   flex-shrink: 0;
   padding: 10px 14px;
 }
-.shot-tools .card-title { flex: 1; min-width: 100px; }
+.shot-tools .card-title, .shot-tools .rename { flex: 1; min-width: 100px; }
 fieldset.shot-tools { margin: 0; border: 0; min-width: 0; justify-content: center; }
 .shot-tools input[type="color"] { width: 34px; height: 28px; padding: 2px; cursor: pointer; }
 .shot-tools input[type="range"] { width: 120px; }
@@ -39,9 +40,7 @@ fieldset.shot-tools { margin: 0; border: 0; min-width: 0; justify-content: cente
   background: var(--bg);
 }
 .shot-display .lb-nav:disabled { opacity: .3; pointer-events: none; }
-.shot-scroll { width: 100%; height: 100%; overflow: auto; }
-.shot-scroll > div { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; }
-.shot-scroll img { display: block; width: 100%; height: 100%; object-fit: contain; min-width: 0; min-height: 0; }
+.shot-view-area { align-self: stretch; min-width: 0; min-height: 0; }
 .shot-strip {
   display: flex;
   flex-shrink: 0;
@@ -70,18 +69,6 @@ fieldset.shot-tools { margin: 0; border: 0; min-width: 0; justify-content: cente
 .shot-hint { text-align: center; margin: 10px; }
 .shot-menu-layer { position: fixed; inset: 0; z-index: 110; }
 .shot-menu-layer .shot-menu { position: absolute; width: 244px; max-height: min(340px, calc(100vh - 8px)); overflow-y: auto; right: auto; }
-.shots .shot-rename { z-index: 130; }
-.shot-rename-form {
-  display: grid;
-  gap: 16px;
-  width: min(420px, calc(100vw - 32px));
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  box-shadow: 0 20px 70px var(--shadow);
-  padding: 22px;
-}
-.shot-rename-form .rename { padding: 9px 10px; }
 @media (max-height: 620px) {
   .shots .shot-overlay { padding: 6px; }
   .shot-tools { gap: 4px; padding: 5px 8px; }

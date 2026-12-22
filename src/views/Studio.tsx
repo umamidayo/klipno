@@ -75,6 +75,9 @@ import type { ToastApi } from "../components/Toasts";
 import { lang, mark, t as tr } from "../lib/i18n";
 import { usePaged } from "../lib/paging";
 import Player from "./Player";
+import ScreenshotEditor from "./ScreenshotEditor";
+import type { Screenshot } from "../lib/api";
+import "./Screenshots.css";
 
 const STORE_KEY = "klipno.editProject";
 const NAME_KEY = "klipno.editName";
@@ -761,6 +764,7 @@ export default function Studio({ autoClips, addClips, version, onExported, toast
   // ---- keyboard
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector(".studio-shot-editor")) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       const k = e.key.toLowerCase();
@@ -1546,7 +1550,24 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
   /** Path of the card open in the player (looked up each render, so favorites and renames show). */
   const [watching, setWatching] = useState<string | null>(null);
   const deleteClip = (path: string) => api.deleteClips([path]).then(lib.onClipsChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't delete that"), body: errText(e) }));
-  const [source, setSource] = useState<"all" | "today" | "favorites" | "imported">("all");
+  const [source, setSource] = useState<"all" | "today" | "favorites" | "imported" | "screenshots">("all");
+  const [shots, setShots] = useState<Screenshot[] | null>(null);
+  const [editingShot, setEditingShot] = useState<Screenshot | null>(null);
+  const [shotRevision, setShotRevision] = useState(0);
+  const refreshShots = useCallback(() => setShotRevision(n => n + 1), []);
+  const shotError = (e: unknown) => toasts.push({ kind: "error", title: tr("Screenshot action failed"), body: errText(e) });
+  useEffect(() => {
+    let active = true;
+    api.listScreenshots().then(items => { if (active) setShots(items); }).catch(e => {
+      if (active) { setShots([]); shotError(e); }
+    });
+    return () => { active = false; };
+  }, [shotRevision]);
+  useEffect(() => {
+    const stop = listen("screenshot-saved", refreshShots);
+    window.addEventListener("focus", refreshShots);
+    return () => { void stop.then(fn => fn()); window.removeEventListener("focus", refreshShots); };
+  }, [refreshShots]);
   const add = async () => {
     const f = await open({ multiple: true, filters: [{ name: tr("Images & videos"), extensions: MEDIA_EXTS }] });
     const paths = Array.isArray(f) ? f : typeof f === "string" ? [f] : [];
@@ -1563,16 +1584,20 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
   const [game, setGame] = useState("*");
   const games = useMemo(() => {
     const counts = new Map<string, number>();
-    clips?.forEach((c) => counts.set(c.folder, (counts.get(c.folder) ?? 0) + 1));
+    if (source !== "screenshots") clips?.forEach((c) => counts.set(c.folder, (counts.get(c.folder) ?? 0) + 1));
+    shots?.forEach(s => counts.set(s.game, (counts.get(s.game) ?? 0) + 1));
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }, [clips]);
+  }, [clips, shots, source]);
   // A game whose clips are all gone (deleted, renamed folder) falls back to all.
   useEffect(() => {
     if (game !== "*" && clips && !games.some(([f]) => f === game)) setGame("*");
   }, [games, game, clips]);
   const today = new Date().setHours(0, 0, 0, 0);
-  const shownClips = source === "imported" ? [] : (clips ?? []).filter((c) => (game === "*" || c.folder === game) && (source === "today" ? c.modified >= today : source === "favorites" ? c.favorite : true)).filter((c) => !q || c.name.toLowerCase().includes(q) || c.folder.toLowerCase().includes(q)).sort((a, b) => b.modified - a.modified);
-  const pagedClips = usePaged(shownClips, 60, `${source}|${game}|${q}`);
+  const shownShots = source === "imported" ? [] : (shots ?? []).filter(s =>
+    (game === "*" || s.game === game) && (source !== "today" || s.modified >= today) &&
+    (source !== "favorites" || s.favorite) && (!q || `${s.name} ${s.game}`.toLowerCase().includes(q)));
+  const shownClips = source === "imported" || source === "screenshots" ? [] : (clips ?? []).filter((c) => (game === "*" || c.folder === game) && (source === "today" ? c.modified >= today : source === "favorites" ? c.favorite : true)).filter((c) => !q || c.name.toLowerCase().includes(q) || c.folder.toLowerCase().includes(q)).sort((a, b) => b.modified - a.modified);
+  const pagedItems = usePaged([...shownClips, ...shownShots].sort((a, b) => b.modified - a.modified), 60, `${source}|${game}|${q}`);
   const shownMedia = source === "all" || source === "imported" ? (media ?? []).filter((m) => !q || m.name.toLowerCase().includes(q)) : [];
   return (
     <>
@@ -1584,6 +1609,9 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
         </div>
         <button className="icon-btn" onClick={add} title={tr("Import images or videos (Klipno keeps a copy)")}><Icon name="plus" size={15} /></button>
       </div>
+      <button className={`btn small ${source === "screenshots" ? "primary" : "ghost"}`} aria-pressed={source === "screenshots"} onClick={() => { setGame("*"); setSource(source === "screenshots" ? "all" : "screenshots"); }}>
+        <Icon name="camera" size={15} /> {tr("Screenshots")} {shots && `(${shots.length})`}
+      </button>
       {source !== "imported" && games.length > 1 && (
         <div className="bin-filter">
           <Select value={game} onChange={(e) => setGame(e.target.value)} className={`grow ${game !== "*" ? "active" : ""}`} aria-label={tr("Game")}>
@@ -1595,16 +1623,37 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
         </div>
       )}
       <div className="media-grid">
-        {clips === null && <div className="muted small"><span className="spinner" /> {tr("Loading…")}</div>}
-        {clips && !shownClips.length && !shownMedia.length && <div className="muted small bin-empty">{q ? tr("Nothing matches.") : source === "imported" ? tr("Nothing imported yet: + adds images and videos.") : tr("No clips here.")}</div>}
+        {((clips === null && source !== "screenshots") || (shots === null && source !== "imported")) && <div className="muted small"><span className="spinner" /> {tr("Loading…")}</div>}
+        {(clips || source === "screenshots") && (shots || source === "imported") && !shownClips.length && !shownShots.length && !shownMedia.length && <div className="muted small bin-empty">{q || game !== "*" ? tr("Nothing matches.") : source === "screenshots" ? tr("No screenshots yet") : source === "imported" ? tr("Nothing imported yet: + adds images and videos.") : tr("No clips here.")}</div>}
         {shownMedia.map((m) => {
           const remove = () => api.removeMedia(m.path).then(onChanged, (e) => toasts.push({ kind: "error", title: tr("Couldn't remove that"), body: errText(e) }));
           return <MediaCard key={m.path} path={m.path} title={m.name} kind="media" missing={lib.missing.has(m.path)} onRemove={remove} onWatch={isImage(m.path) ? undefined : () => setWatching(m.path)} onMenu={(e) => cardMenu(e, m.path, m.name, undefined, remove)} />;
         })}
-        {pagedClips.shown.map((c) => (
+        {pagedItems.shown.map((c) => "game" in c ? (
+          <MediaCard key={c.path} path={c.path} title={c.name} shot={c} kind="media" missing={lib.missing.has(c.path)} onWatch={() => setEditingShot(c)} onMenu={e => {
+            e.preventDefault();
+            setMenu({ x: e.clientX, y: e.clientY, entries: lib.missing.has(c.path) ? [
+              { label: tr("Refresh the list"), icon: "restore", onClick: refreshShots },
+            ] : [
+              { label: tr("Edit"), icon: "edit", onClick: () => setEditingShot(c) },
+              { label: tr("Add at the playhead"), icon: "plus", onClick: () => lib.onAdd("video", c.path) },
+              { label: tr("Show in folder"), icon: "folder", onClick: () => api.showInFolder(c.path).catch(shotError) },
+            ] });
+          }} />
+        ) : (
           <MediaCard key={c.path} path={c.path} title={clipTitle(c)} clip={c} kind="clip" missing={lib.missing.has(c.path)} onWatch={() => setWatching(c.path)} onMenu={(e) => cardMenu(e, c.path, clipTitle(c), c, () => deleteClip(c.path))} />
         ))}
-        {pagedClips.more && <div ref={pagedClips.sentinel} className="load-more" />}
+        {pagedItems.more && <div ref={pagedItems.sentinel} className="load-more" />}
+        {editingShot && createPortal(<div className="shots studio-shot-editor">
+          <div className="lightbox shot-overlay" role="dialog" aria-modal="true" aria-label={editingShot.name}>
+            <div className="lb-card shot-panel">
+              <ScreenshotEditor key={editingShot.path} shot={editingShot} src={`${fileUrl(editingShot.path)}?mtime=${editingShot.modified}`} report={shotError} onCancel={() => setEditingShot(null)} onSaved={() => {
+                setEditingShot(null); refreshShots();
+                toasts.push({ kind: "info", title: tr("Screenshot saved") });
+              }} />
+            </div>
+          </div>
+        </div>, document.body)}
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} entries={menu.entries} onClose={() => setMenu(null)} />}
       {(() => {
@@ -1638,7 +1687,7 @@ function MediaTab({ clips, media, q, onChanged, toasts, lib }: { clips: Clip[] |
  * A clip or imported file, all the same size: thumbnail with length and resolution, title, file
  * size and date. Move the pointer across the picture to scrub through it.
  */
-function MediaCard({ path, title, clip, kind, missing, onRemove, onWatch, onMenu }: { path: string; title: string; clip?: Clip; kind: "clip" | "media"; missing?: boolean; onRemove?: () => void; onWatch?: () => void; onMenu: (e: React.MouseEvent) => void }) {
+function MediaCard({ path, title, clip, shot, kind, missing, onRemove, onWatch, onMenu }: { path: string; title: string; clip?: Clip; shot?: Screenshot; kind: "clip" | "media"; missing?: boolean; onRemove?: () => void; onWatch?: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const image = isImage(path);
   const [meta, setMeta] = useState<ClipMeta | null>(null);
   // Thumbnails and details load once the card scrolls into view, not for the whole library at once.
@@ -1663,11 +1712,12 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onWatch, onMenu
     if (v && scrub !== null && meta?.info.duration) v.currentTime = scrub * meta.info.duration;
   }, [scrub, meta]);
   const info = meta?.info;
-  const size = clip?.size ?? info?.size ?? 0;
+  const size = shot?.size ?? clip?.size ?? info?.size ?? 0;
   const res = info && info.height > 0 ? `${info.height}p${info.fps >= 50 ? Math.round(info.fps) : ""}` : null;
-  const when = clip ? new Date(clip.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : tr("Imported");
+  const record = shot ?? clip;
+  const when = record ? new Date(record.modified).toLocaleString(lang(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : tr("Imported");
   return (
-    <div ref={root} className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} onDoubleClick={() => !missing && onWatch && (setScrub(null), onWatch())} title={`${title}\n${missing ? tr("Missing: the file isn't there anymore") : tr("Drag onto a track · double-click to watch · move across the picture to preview · right-click for more")}`}>
+    <div ref={root} className={`media-card ${missing ? "missing" : ""}`} draggable={!missing} onDragStart={(e) => (setScrub(null), startDrag(e, kind, path, title, thumb))} onContextMenu={(e) => (setScrub(null), onMenu(e))} onDoubleClick={() => !missing && onWatch && (setScrub(null), onWatch())} title={`${title}\n${missing ? tr("Missing: the file isn't there anymore") : shot ? tr("Drag onto a track · double-click to edit · right-click for more") : tr("Drag onto a track · double-click to watch · move across the picture to preview · right-click for more")}`}>
       <div
         className="media-thumb"
         onMouseMove={(e) => {
@@ -1677,7 +1727,7 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onWatch, onMenu
         }}
         onMouseLeave={() => setScrub(null)}
       >
-        {thumb ? <img src={fileUrl(thumb)} alt="" draggable={false} /> : <span className="thumb-skeleton" />}
+        {thumb ? <img src={shot ? `${fileUrl(thumb)}?mtime=${shot.modified}` : fileUrl(thumb)} loading="lazy" alt="" draggable={false} /> : <span className="thumb-skeleton" />}
         {scrub !== null && <video ref={video} src={fileUrl(path)} muted preload="auto" />}
         {scrub !== null && <i className="media-scrub" style={{ left: `${scrub * 100}%` }} />}
         <span className="duration">{image ? (path.toLowerCase().endsWith(".gif") ? "GIF" : tr("Image")) : info ? fmtTime(scrub !== null ? scrub * info.duration : info.duration) : ""}</span>
@@ -1686,15 +1736,15 @@ function MediaCard({ path, title, clip, kind, missing, onRemove, onWatch, onMenu
         {!missing && onWatch && (
           <button
             className="media-watch"
-            title={tr("Watch")}
-            aria-label={tr("Watch")}
+            title={shot ? tr("Edit") : tr("Watch")}
+            aria-label={shot ? tr("Edit") : tr("Watch")}
             onClick={(e) => {
               e.stopPropagation();
               setScrub(null);
               onWatch();
             }}
           >
-            <Icon name="play" size={14} />
+            <Icon name={shot ? "edit" : "play"} size={14} />
           </button>
         )}
         {onRemove && !missing && (

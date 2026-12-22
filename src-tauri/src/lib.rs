@@ -77,6 +77,7 @@ struct AppState {
     last_press: Mutex<Option<Instant>>,
     hotkey_error: Mutex<Option<String>>,
     overlay_gen: AtomicU64,
+    overlay_shot: Mutex<Option<PathBuf>>,
     mic_test: Mutex<Option<mictest::MicTest>>,
     /// Game processes whose window couldn't be captured (exclusive fullscreen): use the monitor.
     window_fallback: Mutex<std::collections::HashSet<u32>>,
@@ -175,6 +176,13 @@ fn overlay(app: &AppHandle, kind: &str, title: &str, body: &str, vars: &[(&str, 
     let Some(w) = app.get_webview_window("overlay") else { return };
     let Ok(hwnd) = w.hwnd() else { return };
     let hwnd = hwnd.0 as isize;
+    let interactive = kind == "area";
+    *st.overlay_shot.lock().unwrap() = if interactive {
+        vars.iter().find(|(key, _)| *key == "path").map(|(_, value)| PathBuf::from(value))
+    } else {
+        None
+    };
+    let _ = w.set_ignore_cursor_events(!interactive);
     let _ = app.emit_to("overlay", "overlay", OverlayMsg { kind: kind.into(), title: title.into(), body: body.into(), vars: vars.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() });
     winutil::show_overlay(hwnd, monitor);
     if !winutil::excluded_from_capture(hwnd) {
@@ -183,7 +191,7 @@ fn overlay(app: &AppHandle, kind: &str, title: &str, body: &str, vars: &[(&str, 
     let generation = st.overlay_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(4200));
+        std::thread::sleep(Duration::from_millis(if interactive { 8000 } else { 4200 }));
         if state(&app).overlay_gen.load(Ordering::SeqCst) == generation {
             winutil::hide_window(hwnd);
         }
@@ -660,11 +668,18 @@ fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
         match result {
             Ok(Some(path)) => {
                 if settings.screenshot_sound {
-                    sounds::play(sounds::builtin("chime"), settings.clip_sound_volume);
+                    let samples = sounds::resolve(&settings.screenshot_sound_kind, &settings.screenshot_sound_path)
+                        .unwrap_or_else(|_| sounds::builtin("shutter"));
+                    sounds::play(samples, settings.screenshot_sound_volume);
                 }
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                overlay(&app, "saved", "Screenshot saved", &name, &[], monitor);
-                let _ = app.emit("screenshot-saved", &path);
+                let area = mode == "area";
+                if area {
+                    overlay(&app, "area", "Screenshot saved", &name, &[("path", path.to_string_lossy().into_owned())], monitor);
+                } else {
+                    overlay(&app, "saved", "Screenshot saved", &name, &[], monitor);
+                }
+                let _ = app.emit("screenshot-saved", (&path, area));
                 if settings.screenshot_after != "save" {
                     show_main(&app);
                     let _ = app.emit_to("main", "open-screenshot", (&path, settings.screenshot_after == "edit"));
@@ -827,6 +842,15 @@ async fn set_replay_seconds(app: AppHandle, secs: u32) -> CmdResult<()> {
     persist_settings(&app, s)?;
     director_tick(&app);
     Ok(())
+}
+
+#[tauri::command]
+fn set_screenshot_options(app: AppHandle, mode: String, delay: u32, scope: String) -> CmdResult<Settings> {
+    let mut s = state(&app).settings.lock().unwrap().clone();
+    s.screenshot_mode = mode;
+    s.screenshot_delay = delay.min(60);
+    s.screenshot_delay_scope = scope;
+    persist_settings(&app, s)
 }
 
 /// Desktop-mode display from the Recording menu: changes just that setting.
@@ -1800,6 +1824,23 @@ async fn list_outputs() -> Vec<String> {
     audio::list_outputs()
 }
 
+#[tauri::command]
+fn open_saved_screenshot(app: AppHandle, path: PathBuf, edit: bool) -> CmdResult<()> {
+    show_main(&app);
+    app.emit_to("main", "open-screenshot", (&path, edit)).map_err(err)?;
+    if let Some(w) = app.get_webview_window("overlay") {
+        let st = state(&app);
+        let mut shot = st.overlay_shot.lock().unwrap();
+        if shot.as_ref() == Some(&path) {
+            *shot = None;
+            if let Ok(hwnd) = w.hwnd() {
+                winutil::hide_window(hwnd.0 as isize);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Lets Settings preview the on-screen notification.
 #[tauri::command]
 fn test_overlay(app: AppHandle) {
@@ -1922,6 +1963,7 @@ pub fn run() {
                 last_press: Mutex::new(None),
                 hotkey_error: Mutex::new(None),
                 overlay_gen: AtomicU64::new(0),
+                overlay_shot: Mutex::new(None),
                 mic_test: Mutex::new(None),
                 window_fallback: Mutex::new(Default::default()),
             });
@@ -1995,6 +2037,7 @@ pub fn run() {
             save_settings,
             set_capture_mode,
             set_replay_seconds,
+            set_screenshot_options,
             set_monitor,
             get_status,
             save_clip,
@@ -2043,6 +2086,7 @@ pub fn run() {
             update_game,
             remove_game,
             test_overlay,
+            open_saved_screenshot,
             set_tray_language,
             mic_test_start,
             mic_test_update,

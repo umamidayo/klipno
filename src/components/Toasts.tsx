@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { ScreenshotActions } from "./ScreenshotActions";
 import { t as tr } from "../lib/i18n";
 
 export interface Toast {
@@ -9,6 +10,7 @@ export interface Toast {
   kind: "success" | "error" | "info" | "progress";
   title: string;
   body?: string;
+  areaPath?: string;
   action?: { label: string; run: () => void };
 }
 
@@ -31,9 +33,9 @@ export function useToasts() {
     window.setTimeout(() => setItems((t) => t.filter((x) => x.id !== id)), LEAVE_MS);
   }, []);
   const schedule = useCallback(
-    (id: number, kind: Toast["kind"]) => {
+    (id: number, toast: Omit<Toast, "id">) => {
       window.clearTimeout(timers.current.get(id));
-      timers.current.set(id, window.setTimeout(() => dismiss(id), lifetime(kind)));
+      timers.current.set(id, window.setTimeout(() => dismiss(id), toast.areaPath ? 8000 : lifetime(toast.kind)));
     },
     [dismiss],
   );
@@ -42,7 +44,7 @@ export function useToasts() {
     (t: Omit<Toast, "id">) => {
       const id = nextId++;
       setItems((cur) => [...cur.filter((x) => !x.leaving).slice(-3), { ...t, id }]);
-      schedule(id, t.kind);
+      schedule(id, t);
       return id;
     },
     [schedule],
@@ -53,7 +55,7 @@ export function useToasts() {
       // A toast is alive exactly while its dismiss timer is pending.
       if (!timers.current.has(id)) return false;
       setItems((cur) => cur.map((x) => (x.id === id ? { ...t, id } : x)));
-      schedule(id, t.kind);
+      schedule(id, t);
       return true;
     },
     [schedule],
@@ -74,6 +76,7 @@ export function Toasts({ toasts }: { toasts: ToastApi }) {
           <div className="toast-text">
             <strong>{t.title}</strong>
             {t.body && <span>{t.body}</span>}
+            {t.areaPath && <ScreenshotActions path={t.areaPath} onOpen={() => toasts.dismiss(t.id)} />}
           </div>
           {t.action && (
             <button

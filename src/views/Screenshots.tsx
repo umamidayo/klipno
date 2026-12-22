@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Icon } from "../components/Icon";
+import { useShotViewport } from "../components/ShotViewport";
 import { Select } from "../components/Select";
 import { useConfirm } from "../components/Confirm";
 import type { ToastApi } from "../components/Toasts";
@@ -44,9 +45,8 @@ export default function Screenshots({ initialShot, onBack, onAddToEdit, toasts }
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [editSource, setEditSource] = useState<Screenshot | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [rename, setRename] = useState<Screenshot | null>(null);
-  const [name, setName] = useState("");
+  const { controls, viewport } = useShotViewport(`${editing}:${open ?? ""}`);
+  const [rename, setRename] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: Screenshot[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(initialShot);
@@ -55,7 +55,7 @@ export default function Screenshots({ initialShot, onBack, onAddToEdit, toasts }
   const clear = () => { setSelected(new Set()); anchor.current = null; };
   const reset = () => { setQuery(""); setGame("*"); setFavorites(false); };
   const show = (path: string, edit = false, items = shots) => {
-    setZoom(1);
+    setRename(null);
     setOpen(path);
     setEditing(edit);
     setEditSource(edit ? items?.find(s => s.path === path) ?? null : null);
@@ -179,15 +179,43 @@ export default function Screenshots({ initialShot, onBack, onAddToEdit, toasts }
     onAddToEdit(paths([...items].sort((a, b) => a.modified - b.modified)));
   }
   function beginRename(shot: Screenshot) {
-    setMenu(null); setRename(shot); setName(shot.name.replace(/\.[^.]+$/, ""));
+    if (busy) return;
+    setMenu(null);
+    setRename(shot.path);
   }
-  function submitRename() {
-    if (!rename || !name.trim()) return;
+  function submitRename(shot: Screenshot, value: string, stem: string) {
+    setRename(null);
+    const name = value.trim();
+    if (!name || value === stem || name === stem) return;
     void run(async () => {
-      const path = await api.renameScreenshot(rename.path, name.trim());
-      if (open === rename.path) { reset(); pending.current = { path, edit: false }; }
-      setRename(null); clear(); refresh();
+      const path = await api.renameScreenshot(shot.path, name);
+      const filename = path.split(/[\\/]/).pop()!;
+      setShots(old => old?.map(s => s.path === shot.path ? { ...s, path, name: filename } : s) ?? null);
+      setOpen(old => old === shot.path ? path : old);
+      setSelected(old => old.has(shot.path) ? new Set([...old].map(p => p === shot.path ? path : p)) : old);
+      if (anchor.current === shot.path) anchor.current = path;
+      refresh();
     });
+  }
+  function shotTitle(shot: Screenshot, viewer = false) {
+    const stem = shot.name.replace(/\.[^.]+$/, "");
+    if (rename === shot.path && viewer === !!current) {
+      return <input key={shot.path} className="rename" autoFocus aria-label={t("Rename")} defaultValue={stem}
+        onFocus={e => e.currentTarget.select()}
+        onClick={e => e.stopPropagation()} onContextMenu={e => e.stopPropagation()}
+        onBlur={e => submitRename(shot, e.currentTarget.value, stem)}
+        onKeyDown={e => {
+          e.stopPropagation();
+          if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+          e.preventDefault();
+          if (e.key === "Escape") e.currentTarget.value = stem;
+          e.currentTarget.blur();
+        }} />;
+    }
+    return <button className={viewer ? "card-title big" : "card-title"} title={t("{name} (click to rename)", { name: shot.name })}
+      onClick={e => { e.stopPropagation(); beginRename(shot); }}>
+      <span>{stem}</span><Icon name="edit" size={13} />
+    </button>;
   }
   function context(e: MouseEvent, shot: Screenshot) {
     e.preventDefault();
@@ -213,6 +241,7 @@ export default function Screenshots({ initialShot, onBack, onAddToEdit, toasts }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); selectAll(); }
       else if (e.key === "Escape") clear();
+      else if (e.key === "F2" && picked.length === 1) { e.preventDefault(); beginRename(picked[0]); }
       else if (e.key === "Delete" && picked.length) remove(picked);
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && picked.length) { e.preventDefault(); copy(picked); }
     };
@@ -274,9 +303,17 @@ export default function Screenshots({ initialShot, onBack, onAddToEdit, toasts }
             <button className="select-box" role="checkbox" aria-checked={checked} aria-label={t("Select")} onClick={e => select(e, shot, true)}><Icon name={checked ? "checked" : "checkbox"} size={18} /></button>
             <button className={`fav-btn ${shot.favorite ? "is-fav" : ""}`} title={favoriteLabel(shot.favorite)} aria-pressed={shot.favorite} onClick={() => favorite([shot])}><Icon name="star" size={16} /></button>
             <div className="card-body" onClick={e => select(e, shot)}>
-              <div className="row"><span className="card-title grow" title={shot.name}>{shot.name}</span><button className="icon-btn" aria-label={t("More actions")} onClick={e => { e.stopPropagation(); context(e, shot); }}>•••</button></div>
-              <span className="card-meta">{shot.game && <span className="tag">{shot.game}</span>}{fmtSize(shot.size)}</span>
-              <span className="card-meta">{new Date(shot.modified).toLocaleString(lang())}</span>
+              <div className="card-top">
+                {shotTitle(shot)}
+                <div className="card-menu">
+                  <button className="icon-btn" title={t("More")} aria-label={t("More actions")} onClick={e => { e.stopPropagation(); context(e, shot); }}><Icon name="more" /></button>
+                </div>
+              </div>
+              <div className="card-meta">
+                {shot.game && <span className="tag">{shot.game}</span>}
+                <span>{new Date(shot.modified).toLocaleString(lang(), { dateStyle: "short", timeStyle: "short" })}</span>
+                <span>·</span><span>{fmtSize(shot.size)}</span>
+              </div>
             </div>
           </div>;
         })}
@@ -290,17 +327,15 @@ export default function Screenshots({ initialShot, onBack, onAddToEdit, toasts }
           toasts.push({ kind: "info", title: t("Screenshot saved") });
         }} /> : <>
           <div className="lb-head shot-tools">
-            <strong className="card-title">{current.name}</strong>
+            {shotTitle(current, true)}
             {index >= 0 && <span className="muted small">{index + 1} / {visible.length}</span>}
-            <button className="icon-btn" aria-label={t("Zoom out")} disabled={zoom <= 1} onClick={() => setZoom(z => Math.max(1, z - .25))}>−</button>
-            <button className="btn ghost small" title={t("Reset")} onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
-            <button className="icon-btn" aria-label={t("Zoom in")} disabled={zoom >= 5} onClick={() => setZoom(z => Math.min(5, z + .25))}>+</button>
+            {controls}
             <button autoFocus className="icon-btn" aria-label={t("Close")} onClick={() => setOpen(null)}><Icon name="x" /></button>
           </div>
           <div className="shot-display">
             <button className="lb-nav" aria-label={t("Previous screenshot")} disabled={index <= 0} onClick={() => move(-1)}><Icon name="back" /></button>
-            <div className="shot-scroll" key={current.path} onContextMenu={e => context(e, current)}>
-              <div style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}><ShotImage shot={current} full /></div>
+            <div className="shot-view-area" onContextMenu={e => context(e, current)}>
+              {viewport(<ShotImage shot={current} full />)}
             </div>
             <button className="lb-nav next" aria-label={t("Next screenshot")} disabled={index < 0 || index >= visible.length - 1} onClick={() => move(1)}><Icon name="back" /></button>
           </div>
@@ -311,12 +346,6 @@ export default function Screenshots({ initialShot, onBack, onAddToEdit, toasts }
     </div>}
     {menu && <div className="shot-menu-layer" onMouseDown={e => { if (e.target === e.currentTarget) setMenu(null); }} onContextMenu={e => { e.preventDefault(); setMenu(null); }}>
       <div className="menu shot-menu" style={{ left: menu.x, top: menu.y }}>{actions(menu.items, true)}</div>
-    </div>}
-    {rename && <div className="modal-backdrop shot-rename" onMouseDown={e => { if (e.target === e.currentTarget && !busy) setRename(null); }}>
-      <form className="shot-rename-form" role="dialog" aria-modal="true" aria-label={t("Rename")} onSubmit={e => { e.preventDefault(); submitRename(); }}>
-        <h2>{t("Rename")}</h2><input autoFocus className="rename" aria-label={t("Rename")} value={name} onFocus={e => e.currentTarget.select()} onChange={e => setName(e.target.value)} />
-        <div className="modal-actions"><button type="button" className="btn ghost" disabled={busy} onClick={() => setRename(null)}>{t("Cancel")}</button><button className="btn primary" disabled={!name.trim() || busy}>{t("Rename")}</button></div>
-      </form>
     </div>}
   </div>;
 }

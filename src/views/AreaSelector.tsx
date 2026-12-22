@@ -87,7 +87,9 @@ export default function AreaSelector() {
     const [endX, endY] = pixel(e, frame);
     const w = Math.abs(endX - x);
     const h = Math.abs(endY - y);
-    setRect(w && h ? [Math.min(x, endX), Math.min(y, endY), w, h] : null);
+    const selection: Rect | null = w && h ? [Math.min(x, endX), Math.min(y, endY), w, h] : null;
+    setRect(selection);
+    return selection;
   }
 
   return (
@@ -105,8 +107,9 @@ export default function AreaSelector() {
           onPointerMove={update}
           onPointerUp={(e: PointerEvent<HTMLDivElement>) => {
             if (drag.current?.id !== e.pointerId) return;
-            update(e);
+            const selection = update(e);
             drag.current = null;
+            if (selection) finish(selection);
           }}
           onLostPointerCapture={(e: PointerEvent<HTMLDivElement>) => {
             if (drag.current?.id === e.pointerId) {
@@ -129,7 +132,7 @@ export default function AreaSelector() {
       <div role="status" style={{ position: "absolute", top: 24, maxWidth: "95vw", textAlign: "center", padding: "10px 16px", borderRadius: 10, background: "rgba(15,17,23,.94)", boxShadow: "0 2px 14px #0005", pointerEvents: "none", fontSize: 14, fontVariantNumeric: "tabular-nums" }}>
         {failed ? t("Couldn’t load screenshot") : <>
           <strong>{rect ? `${rect[2]} × ${rect[3]} px` : t("Drag to select an area")}</strong>
-          <span style={{ marginLeft: 16, color: "#d0d4de" }}>{t("Enter to save · Esc to cancel")}</span>
+          <span style={{ marginLeft: 16, color: "#d0d4de" }}>{rect && !drag.current ? t("Enter to save · Esc to cancel") : t("Release to capture · Esc to cancel")}</span>
         </>}
       </div>
     </div>

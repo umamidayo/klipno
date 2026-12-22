@@ -50,6 +50,9 @@ export interface Settings {
   screenshotDir: string;
   screenshotCursor: boolean;
   screenshotSound: boolean;
+  screenshotSoundKind: ClipSound;
+  screenshotSoundPath: string;
+  screenshotSoundVolume: number;
   screenshotCopy: boolean;
   screenshotAfter: "save" | "view" | "edit";
   showOverlay: boolean;
@@ -278,7 +281,10 @@ export const api = {
   setMonitor: (index: number) => invoke<void>("set_monitor", { index }),
   /** Same as the hotkey; the result arrives as a clip-saved / clip-error event. */
   saveClip: () => invoke<void>("save_clip"),
+  setScreenshotOptions: (mode: Settings["screenshotMode"], delay: number, scope: Settings["screenshotDelayScope"]) =>
+    invoke<Settings>("set_screenshot_options", { mode, delay, scope }),
   takeScreenshot: () => invoke<void>("take_screenshot"),
+  openSavedScreenshot: (path: string, edit: boolean) => invoke<void>("open_saved_screenshot", { path, edit }),
   copyScreenshots: (paths: string[]) => invoke<void>("copy_screenshots", { paths }),
   deleteScreenshots: (paths: string[]) => invoke<void>("delete_screenshots", { paths }),
   favoriteScreenshots: (paths: string[], on: boolean) => invoke<void>("favorite_screenshots", { paths, on }),

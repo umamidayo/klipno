@@ -9,6 +9,19 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.13.0",
+    date: "2026-12-21",
+    headline: "Capture an area in one drag and bring screenshots into your edits",
+    notes: [
+      { title: "Faster captures", text: "Choose fullscreen or area capture and set a delay from the camera menu. Release the mouse to save an area, or press Esc to cancel. The camera flashes when your screenshot is saved." },
+      { title: "Quick actions", text: "After an area capture, choose Edit, Copy or Show in app from the notification. Desktop notifications also work while Klipno is minimized." },
+      { title: "More editing tools", text: "Crop with aspect ratios, guides and snapping. Blur or pixelate a region, adjust contrast, hue and saturation, or undo and redo changes." },
+      { title: "Screenshots on the timeline", text: "Open Screenshots in the Edit tab. Drag a capture onto the timeline or double-click it to edit the image." },
+      { title: "Zoom and rename", text: "Scroll to zoom and drag with the middle mouse button to pan in the viewer and editor. Click a screenshot name or press F2 to rename it in the gallery." },
+      { title: "Custom shutter sounds", text: "Under Settings → Screenshots, enable Shutter sound to preview five presets or import and trim your own sound. Set its volume independently of clip sounds." },
+    ],
+  },
+  {
     version: "0.12.0",
     date: "2026-12-21",
     headline: "Capture part of your screen, edit screenshots and organize your gallery",
