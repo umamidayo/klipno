@@ -18,14 +18,11 @@
             if (!root || root.childElementCount) return;
             var pre = document.createElement("pre");
             pre.style.cssText = "margin:40px;padding:16px;white-space:pre-wrap;color:#ffb3ba;background:#181c25;border-radius:10px;font:12px Consolas,monospace;user-select:text";
-            pre.textContent = "Klipno couldn't start this window.
-
-" + msg;
+            pre.textContent = "Klipno couldn't start this window.\n\n" + msg;
             root.appendChild(pre);
           }, 50);
         }
-        window.addEventListener("error", function (e) { show(e.message + "
-" + (e.error && e.error.stack || "")); });
+        window.addEventListener("error", function (e) { show(e.message + "\n" + (e.error && e.error.stack || "")); });
         window.addEventListener("unhandledrejection", function (e) { show(String(e.reason && e.reason.stack || e.reason)); });
       })();
     </script>

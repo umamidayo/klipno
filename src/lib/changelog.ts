@@ -9,6 +9,17 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "0.12.0",
+    date: "2026-12-21",
+    headline: "Capture part of your screen, edit screenshots and organize your gallery",
+    notes: [
+      { title: "Area capture", text: "Press Alt+F6 and drag to capture part of your screen. You can remember your last selection or use Alt+F7 for a fullscreen screenshot." },
+      { title: "Screenshot editor", text: "Crop a screenshot, adjust brightness, draw colored outlines or cover sensitive details with a solid black rectangle. Undo changes and save a copy or replace the original." },
+      { title: "Screenshot settings", text: "Open Settings → Screenshots to customize hotkeys, set a capture delay of up to 60 seconds, choose PNG, JPEG or WebP, and select your save folder. You can also copy captures to the clipboard or open them directly in the viewer or editor." },
+      { title: "Organize your gallery", text: "Mark screenshots as favorites, rename them, or select multiple captures to copy or delete together." },
+    ],
+  },
+  {
     version: "0.11.0",
     date: "2026-12-21",
     headline: "Capture screenshots and browse them in your Library",

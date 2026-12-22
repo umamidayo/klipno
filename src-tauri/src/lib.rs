@@ -14,6 +14,7 @@ mod mictest;
 mod recorder;
 mod ring;
 mod screenshots;
+mod area;
 mod settings;
 mod sounds;
 mod updates;
@@ -168,7 +169,7 @@ struct OverlayMsg {
 /// Shows the on-screen notification for a few seconds on `monitor` (default: the foreground one).
 fn overlay(app: &AppHandle, kind: &str, title: &str, body: &str, vars: &[(&str, String)], monitor: Option<isize>) {
     let st = state(app);
-    if !st.settings.lock().unwrap().show_overlay {
+    if kind != "countdown" && !st.settings.lock().unwrap().show_overlay {
         return;
     }
     let Some(w) = app.get_webview_window("overlay") else { return };
@@ -589,30 +590,98 @@ fn trigger_save(app: &AppHandle) {
 
 #[tauri::command]
 fn take_screenshot(app: AppHandle) {
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    if BUSY.swap(true, Ordering::AcqRel) {
-        return;
+    start_screenshot(app, None);
+}
+
+fn screenshot_delay(settings: &Settings, mode: &str) -> u32 {
+    if settings.screenshot_delay_scope == "both" || settings.screenshot_delay_scope == mode {
+        settings.screenshot_delay.min(60)
+    } else {
+        0
     }
+}
+
+fn wait_for_screenshot(app: &AppHandle, settings: &Settings, mode: &str, monitor: Option<isize>) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    let seconds = screenshot_delay(settings, mode);
+    if seconds == 0 { return true; }
+    let deadline = Instant::now() + Duration::from_secs(seconds.into());
+    let mut shown = 0;
+    let mut generation = None;
+    let proceed = loop {
+        if unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 { break false; }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { break true; }
+        let n = remaining.as_secs_f64().ceil() as u32;
+        if settings.screenshot_countdown && shown != n {
+            shown = n;
+            overlay(app, "countdown", "Screenshot in {n}s", "Esc to cancel", &[("n", n.to_string())], monitor);
+            generation = Some(state(app).overlay_gen.load(Ordering::SeqCst));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(16)));
+    };
+    if generation == Some(state(app).overlay_gen.load(Ordering::SeqCst)) {
+        if let Some(w) = app.get_webview_window("overlay") {
+            if let Ok(hwnd) = w.hwnd() { winutil::hide_window(hwnd.0 as isize); }
+        }
+    }
+    proceed
+}
+
+fn start_screenshot(app: AppHandle, requested: Option<&'static str>) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) { return; }
     std::thread::spawn(move || {
         let st = state(&app);
         let settings = st.settings.lock().unwrap().clone();
+        let mode = requested.unwrap_or(&settings.screenshot_mode);
         let target = st.target.lock().unwrap().clone();
-        let monitor = target.as_ref().and_then(|t| t.hmonitor);
-        let result = tools(&app).and_then(|tools| {
-            screenshots::capture(&tools.ffmpeg, &settings, target.as_ref()).map_err(err)
-        });
-        BUSY.store(false, Ordering::Release);
+        let monitor = if settings.capture_mode == "desktop" {
+            winutil::outputs().into_iter().find(|o| o.index == settings.monitor).map(|o| o.monitor)
+        } else {
+            target.as_ref().and_then(|t| t.hmonitor)
+        };
+        let result = (|| -> CmdResult<Option<PathBuf>> {
+            if !wait_for_screenshot(&app, &settings, mode, monitor) { return Ok(None); }
+            let current = st.settings.lock().unwrap().clone();
+            if current.capture_mode != settings.capture_mode || current.monitor != settings.monitor || screenshots::directory(&current) != screenshots::directory(&settings) {
+                return Ok(None);
+            }
+            if settings.capture_mode == "games" && *st.target.lock().unwrap() != target { return Ok(None); }
+            let png = screenshots::capture(&tools(&app)?.ffmpeg, &settings, target.as_ref()).map_err(err)?;
+            let (png, crop) = if mode == "area" {
+                let Some((frame, rect)) = area::select(&app, png, monitor, settings.remember_area)? else { return Ok(None) };
+                (frame, Some(rect))
+            } else {
+                (png, None)
+            };
+            screenshots::save_capture(&settings, target.as_ref(), &png, crop).map(Some).map_err(err)
+        })();
         match result {
-            Ok(path) => {
+            Ok(Some(path)) => {
+                if settings.screenshot_sound {
+                    sounds::play(sounds::builtin("chime"), settings.clip_sound_volume);
+                }
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 overlay(&app, "saved", "Screenshot saved", &name, &[], monitor);
-                let _ = app.emit("screenshot-saved", path);
+                let _ = app.emit("screenshot-saved", &path);
+                if settings.screenshot_after != "save" {
+                    show_main(&app);
+                    let _ = app.emit_to("main", "open-screenshot", (&path, settings.screenshot_after == "edit"));
+                }
+                if settings.screenshot_copy {
+                    if let Err(e) = screenshots::copy_images(std::slice::from_ref(&path)) {
+                        let _ = app.emit("screenshot-copy-error", err(e));
+                    }
+                }
             }
+            Ok(None) => {}
             Err(message) => {
                 overlay(&app, "error", "Couldn't save screenshot", &message, &[], monitor);
                 let _ = app.emit("screenshot-error", message);
             }
         }
+        BUSY.store(false, Ordering::Release);
     });
 }
 
@@ -648,19 +717,24 @@ fn apply_hotkeys(app: &AppHandle, settings: &Settings) -> CmdResult<()> {
             }
         })
     };
-    let shot = settings.screenshot_hotkey.trim();
-    let screenshot = if shot.is_empty() {
-        Ok(())
-    } else if gs.is_registered(shot) {
-        Err("Choose different hotkeys for screenshots and clips.".to_string())
-    } else {
-        gs.on_shortcut(shot, |app, _, event| {
-            if event.state == ShortcutState::Pressed {
-                take_screenshot(app.clone());
-            }
-        }).map_err(|e| format!("Couldn't register screenshot hotkey {shot}: {e}"))
-    };
-    let res = res.and(screenshot);
+    let mut res = res;
+    for (shot, mode) in [
+        (settings.screenshot_hotkey.trim(), Some("fullscreen")),
+        (settings.area_hotkey.trim(), Some("area")),
+        (settings.preferred_hotkey.trim(), None),
+    ] {
+        if shot.is_empty() { continue; }
+        let registration = if gs.is_registered(shot) {
+            Err(format!("Hotkey {shot} is already assigned in Klipno."))
+        } else {
+            gs.on_shortcut(shot, move |app, _, event| {
+                if event.state == ShortcutState::Pressed {
+                    start_screenshot(app.clone(), mode);
+                }
+            }).map_err(|e| format!("Couldn't register screenshot hotkey {shot}: {e}"))
+        };
+        res = res.and(registration);
+    }
     if let Err(e) = &res {
         klog!("[hotkey] {e}");
     }
@@ -672,6 +746,9 @@ fn allow_asset_dirs(app: &AppHandle, settings: &Settings) {
     let scope = app.asset_protocol_scope();
     let _ = std::fs::create_dir_all(&settings.clips_dir);
     let _ = scope.allow_directory(&settings.clips_dir, true);
+    if !settings.screenshot_dir.as_os_str().is_empty() {
+        let _ = scope.allow_directory(&settings.screenshot_dir, false);
+    }
     let _ = scope.allow_directory(&state(app).cache_dir, true);
     // Edit library previews: imported music and media, and the user's sound folders.
     for dir in [music_dir(app), media_dir(app)].into_iter().flatten() {
@@ -690,7 +767,8 @@ fn persist_settings(app: &AppHandle, new: Settings) -> CmdResult<Settings> {
     if new.clips_dir != old.clips_dir && IMPORT_RUNNING.load(Ordering::SeqCst) {
         return Err("The clips folder can't change while clips are being imported. Stop the import or let it finish first.".into());
     }
-    let changed = new.hotkey != old.hotkey || new.screenshot_hotkey != old.screenshot_hotkey;
+    let changed = new.hotkey != old.hotkey || new.screenshot_hotkey != old.screenshot_hotkey
+        || new.area_hotkey != old.area_hotkey || new.preferred_hotkey != old.preferred_hotkey;
     let register = if changed { apply_hotkeys(app, &new) } else { Ok(()) };
     if let Err(e) = register.and_then(|_| new.save(&st.settings_path).map_err(err)) {
         if changed {
@@ -1921,6 +1999,14 @@ pub fn run() {
             get_status,
             save_clip,
             take_screenshot,
+            area::area_frame,
+            area::area_ready,
+            area::area_finish,
+            screenshots::copy_screenshots,
+            screenshots::delete_screenshots,
+            screenshots::favorite_screenshots,
+            screenshots::rename_screenshot,
+            screenshots::save_screenshot_edit,
             list_screenshots,
             open_screenshots_folder,
             list_sounds,
@@ -1980,6 +2066,25 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod screenshot_delay_tests {
+    use super::{screenshot_delay, Settings};
+
+    #[test]
+    fn delay_respects_scope_and_limit() {
+        let mut settings = Settings::default();
+        assert_eq!(screenshot_delay(&settings, "area"), 0);
+        settings.screenshot_delay = 5;
+        for (scope, fullscreen, area) in [("both", 5, 5), ("area", 0, 5), ("fullscreen", 5, 0)] {
+            settings.screenshot_delay_scope = scope.into();
+            assert_eq!(screenshot_delay(&settings, "fullscreen"), fullscreen);
+            assert_eq!(screenshot_delay(&settings, "area"), area);
+        }
+        settings.screenshot_delay = 61;
+        assert_eq!(screenshot_delay(&settings, "fullscreen"), 60);
+    }
 }
 
 #[cfg(test)]

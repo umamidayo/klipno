@@ -21,7 +21,7 @@ type View =
   /** `auto`: open Auto-edit with these clips. `add`: put these clips at the end of the timeline. */
   | { name: "edit"; auto?: string[]; add?: string[] }
   /** `open`: clip to show in the viewer over the library. */
-  | { name: "library"; open?: string }
+  | { name: "library"; open?: string; shot?: { path: string; edit: boolean } }
   | { name: "settings" };
 
 export default function App() {
@@ -70,6 +70,12 @@ export default function App() {
           body: path.split(/[\\/]/).pop(),
           action: { label: t("Show"), run: () => api.showInFolder(path) },
         });
+      }),
+      listen<[string, boolean]>("open-screenshot", ({ payload: [path, edit] }) => {
+        setView({ name: "library", shot: { path, edit } });
+      }),
+      listen<string>("screenshot-copy-error", ({ payload }) => {
+        toastRef.current.push({ kind: "error", title: t("Couldn’t copy screenshot"), body: payload });
       }),
       listen<string>("screenshot-error", ({ payload }) => {
         toastRef.current.push({ kind: "error", title: t("Couldn't save screenshot"), body: t(payload) });
@@ -121,6 +127,8 @@ export default function App() {
 
   const toLibrary = useCallback(() => setView({ name: "library" }), []);
   const inLibrary = view.name === "library";
+  const areaMode = settings?.screenshotMode === "area";
+  const cameraKey = settings?.preferredHotkey || (areaMode ? settings?.areaHotkey : settings?.screenshotHotkey);
 
   return (
     <div className="app">
@@ -163,9 +171,7 @@ export default function App() {
         <button
           className="btn ghost"
           aria-label={t("Take screenshot")}
-          title={settings?.screenshotHotkey && !status?.hotkeyError
-            ? `${t("Take screenshot")} (${prettyHotkey(settings.screenshotHotkey)})`
-            : t("Take screenshot")}
+          title={`${t("Take screenshot")} · ${areaMode ? t("Area") : t("Fullscreen")}${cameraKey && !status?.hotkeyError ? ` (${prettyHotkey(cameraKey)})` : ""}`}
           disabled={!status || status.mode === "off" || (status.mode === "games" && !status.target)}
           onClick={() => api.takeScreenshot().catch((e) => toasts.push({ kind: "error", title: t("Couldn't save screenshot"), body: errText(e) }))}
         >
@@ -246,12 +252,13 @@ export default function App() {
             version={libraryVersion}
             status={status}
             initialOpen={view.open}
+            initialShot={view.shot}
             onMontage={(clips) => setView({ name: "edit", auto: clips })}
             onAddToEdit={(clips) => setView({ name: "edit", add: clips })}
             toasts={toasts}
           />
         )}
-        {!onboarding && view.name === "settings" && <SettingsView status={status} toasts={toasts} />}
+        {!onboarding && view.name === "settings" && <SettingsView status={status} toasts={toasts} onSaved={setSettings} />}
         </ErrorBoundary>
       </main>
       <Toasts toasts={toasts} />

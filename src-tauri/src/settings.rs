@@ -58,6 +58,20 @@ pub struct Settings {
     pub max_clip_age_days: u32,
     pub hotkey: String,
     pub screenshot_hotkey: String,
+    pub area_hotkey: String,
+    pub preferred_hotkey: String,
+    pub screenshot_mode: String,
+    pub screenshot_delay: u32,
+    pub screenshot_delay_scope: String,
+    pub screenshot_countdown: bool,
+    pub remember_area: bool,
+    pub screenshot_format: String,
+    pub screenshot_height: u32,
+    pub screenshot_dir: PathBuf,
+    pub screenshot_cursor: bool,
+    pub screenshot_sound: bool,
+    pub screenshot_copy: bool,
+    pub screenshot_after: String,
     /// Show the on-screen "recording" / "clip saved" notification.
     pub show_overlay: bool,
     /// "disk" (rolling segment files) | "memory" (nothing written until a clip is saved).
@@ -149,6 +163,20 @@ impl Default for Settings {
             // Alt+F10 is taken by NVIDIA Instant Replay on most GeForce machines.
             hotkey: "Alt+F8".into(),
             screenshot_hotkey: "Alt+F7".into(),
+            area_hotkey: "Alt+F6".into(),
+            preferred_hotkey: String::new(),
+            screenshot_mode: "fullscreen".into(),
+            screenshot_delay: 0,
+            screenshot_delay_scope: "both".into(),
+            screenshot_countdown: true,
+            remember_area: false,
+            screenshot_format: "png".into(),
+            screenshot_height: 0,
+            screenshot_dir: PathBuf::new(),
+            screenshot_cursor: true,
+            screenshot_sound: false,
+            screenshot_copy: false,
+            screenshot_after: "save".into(),
             show_overlay: true,
             buffer_location: "disk".into(),
             separate_audio_tracks: false,
@@ -208,6 +236,12 @@ impl Settings {
     }
 
     pub fn sanitized(mut self) -> Self {
+        self.screenshot_delay = self.screenshot_delay.min(60);
+        if self.screenshot_mode != "area" { self.screenshot_mode = "fullscreen".into(); }
+        if !matches!(self.screenshot_delay_scope.as_str(), "area" | "fullscreen") { self.screenshot_delay_scope = "both".into(); }
+        if !matches!(self.screenshot_format.as_str(), "jpg" | "webp") { self.screenshot_format = "png".into(); }
+        if !matches!(self.screenshot_after.as_str(), "view" | "edit") { self.screenshot_after = "save".into(); }
+        if !self.screenshot_dir.is_absolute() { self.screenshot_dir.clear(); }
         self.replay_seconds = self.replay_seconds.clamp(5, 600);
         self.fps = self.fps.clamp(15, 240);
         self.bitrate_mbps = self.bitrate_mbps.clamp(2, 300);

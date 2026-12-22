@@ -63,9 +63,10 @@ function recordSize(s: Settings, monitors: Monitor[]): [number, number] {
   return s.outputHeight ? [Math.round((w * s.outputHeight) / h / 2) * 2, s.outputHeight] : [w, h];
 }
 
-type Page = "general" | "appearance" | "video" | "audio" | "games" | "storage" | "about";
+type Page = "general" | "screenshots" | "appearance" | "video" | "audio" | "games" | "storage" | "about";
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings" },
+  { id: "screenshots", label: "Screenshots", icon: "camera" },
   { id: "appearance", label: "Appearance", icon: "palette" },
   { id: "video", label: "Video", icon: "monitor" },
   { id: "audio", label: "Audio", icon: "volume" },
@@ -74,7 +75,28 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "about", label: "About", icon: "clip" },
 ];
 
-export default function SettingsView({ status, toasts }: { status: Status | null; toasts: ToastApi }) {
+const SCREENSHOT_KEYS = [
+  { key: "screenshotHotkey", label: "Fullscreen hotkey" },
+  { key: "areaHotkey", label: "Area hotkey" },
+  { key: "preferredHotkey", label: "Preferred mode hotkey" },
+] as const;
+
+function hotkeyConflict(draft: Settings) {
+  const seen = new Map<string, string>();
+  for (const { key, label } of [{ key: "hotkey", label: "Clip hotkey" } as const, ...SCREENSHOT_KEYS]) {
+    const value = draft[key]?.trim();
+    if (!value) continue;
+    const normalized = prettyHotkey(value).toLowerCase().split("+").map((part) =>
+      part.trim().replace(/^control$/, "ctrl").replace(/^(meta|win)$/, "super")
+    ).sort().join("+");
+    const other = seen.get(normalized);
+    if (other) return t("{first} and {second} must use different hotkeys.", { first: t(other), second: t(label) });
+    seen.set(normalized, label);
+  }
+  return null;
+}
+
+export default function SettingsView({ status, toasts, onSaved }: { status: Status | null; toasts: ToastApi; onSaved?: (settings: Settings) => void }) {
   const [page, setPage] = useState<Page>("general");
   const [saved, setSaved] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
@@ -115,7 +137,9 @@ export default function SettingsView({ status, toasts }: { status: Status | null
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft((d) => d && { ...d, [k]: v });
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
 
+  const conflict = hotkeyConflict(draft);
   const save = async () => {
+    if (conflict) return;
     // New cleanup limits apply on save: say what goes to the Recycle Bin first.
     if (draft.autoCleanup !== saved.autoCleanup || draft.storageLimitGb !== saved.storageLimitGb || draft.maxClipAgeDays !== saved.maxClipAgeDays) {
       const p = await api.cleanupPreview(draft.autoCleanup, draft.storageLimitGb, draft.maxClipAgeDays).catch(() => null);
@@ -133,6 +157,7 @@ export default function SettingsView({ status, toasts }: { status: Status | null
     setBusy(true);
     try {
       const s = await api.saveSettings(draft);
+      onSaved?.(s);
       // The whole UI re-renders in the new language.
       if (s.language !== saved.language) return location.reload();
       setSaved(s);
@@ -158,6 +183,7 @@ export default function SettingsView({ status, toasts }: { status: Status | null
       </nav>
       <div className="settings view-enter" key={page}>
         {page === "general" && <GeneralPage {...props} />}
+        {page === "screenshots" && <ScreenshotsPage {...props} />}
         {page === "appearance" && <AppearancePage {...props} />}
         {page === "video" && <VideoPage {...props} />}
         {page === "audio" && <AudioPage {...props} />}
@@ -166,9 +192,9 @@ export default function SettingsView({ status, toasts }: { status: Status | null
         {page === "about" && <AboutPage {...props} />}
       </div>
       <div className={`savebar ${dirty ? "show" : ""}`}>
-        <span>{status?.running ? t("You have unsaved changes (recording restarts if needed).") : t("You have unsaved changes.")}</span>
+        <span aria-live="polite">{conflict ?? (status?.running ? t("You have unsaved changes (recording restarts if needed).") : t("You have unsaved changes."))}</span>
         <button className="btn ghost" onClick={() => setDraft(saved)}>{t("Discard")}</button>
-        <button className="btn primary" onClick={save} disabled={busy}>{busy ? t("Saving…") : t("Save changes")}</button>
+        <button className="btn primary" onClick={save} disabled={busy || !!conflict}>{busy ? t("Saving…") : t("Save changes")}</button>
       </div>
     </div>
   );
@@ -212,12 +238,6 @@ function GeneralPage({ draft, set }: PageProps) {
         <Field label="Clip hotkey" hint="Press it any time, even in-game, to save what just happened.">
           <HotkeyInput value={draft.hotkey} onChange={(v) => set("hotkey", v)} />
         </Field>
-        <Field label="Screenshot hotkey" hint="Save a PNG of the current game or desktop to the Screenshots folder.">
-          <div className="row">
-            <HotkeyInput value={draft.screenshotHotkey} onChange={(v) => set("screenshotHotkey", v)} />
-            {draft.screenshotHotkey && <button className="btn ghost small" onClick={() => set("screenshotHotkey", "")}>{t("Clear")}</button>}
-          </div>
-        </Field>
         <Field label="Language">
           <LanguageSelect value={draft.language} onChange={(v) => set("language", v)} />
         </Field>
@@ -237,6 +257,118 @@ function GeneralPage({ draft, set }: PageProps) {
         </Field>
         <Field label="Close to tray" hint="Closing the window keeps Klipno running (and recording) in the tray.">
           <Toggle value={draft.closeToTray} onChange={(v) => set("closeToTray", v)} />
+        </Field>
+      </Section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Screenshots
+
+const DELAYS = [0, 3, 5, 10];
+
+function ScreenshotDelay({ value, onChange }: { value: number; onChange: (seconds: number) => void }) {
+  const [text, setText] = useState(value ? String(value) : "");
+  useEffect(() => setText(value ? String(value) : ""), [value]);
+  const commit = () => {
+    if (!text || !Number.isFinite(+text)) return setText(value ? String(value) : "");
+    const seconds = Math.max(1, Math.min(60, Math.round(+text)));
+    setText(String(seconds));
+    onChange(seconds);
+  };
+  return (
+    <div className="row">
+      <Seg value={value} onChange={onChange} options={DELAYS.map((n) => ({ v: n, label: n ? t("{n}s", { n }) : "Off" }))} />
+      <label className="row clip-len" title={t("Custom delay in seconds (1–60)")}>
+        <input className="num" type="number" min={1} max={60} step={1} value={text}
+          placeholder={t("Custom")} aria-label={t("Custom delay in seconds (1–60)")}
+          onChange={(e) => setText(e.target.value)} onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+        <span className="unit">{t("sec")}</span>
+      </label>
+    </div>
+  );
+}
+
+function ScreenshotsPage({ draft, set, toasts }: PageProps) {
+  const defaultDir = `${draft.clipsDir.replace(/[\\/]+$/, "")}\\Screenshots`;
+  const browse = async () => {
+    try {
+      const dir = await open({ directory: true, defaultPath: draft.screenshotDir || draft.clipsDir });
+      if (typeof dir === "string") set("screenshotDir", dir);
+    } catch (e) {
+      toasts.push({ kind: "error", title: t("Couldn't select folder"), body: errText(e) });
+    }
+  };
+  const modes = [
+    { v: "fullscreen" as const, label: "Fullscreen" },
+    { v: "area" as const, label: "Area" },
+  ];
+  return (
+    <>
+      <PageHeader title="Screenshots" />
+      <Section title="Hotkeys">
+        {SCREENSHOT_KEYS.map(({ key, label }) => (
+          <Field key={key} label={label} hint={key === "preferredHotkey" ? "Optional. Uses the same mode as the camera button." : undefined}>
+            <div className="row">
+              <HotkeyInput value={draft[key]} onChange={(v) => set(key, v)} />
+              {draft[key] && <button className="btn ghost small" onClick={() => set(key, "")}>{t("Clear")}</button>}
+            </div>
+          </Field>
+        ))}
+      </Section>
+      <Section title="Capture">
+        <Field label="Preferred camera mode">
+          <Seg value={draft.screenshotMode} options={modes} onChange={(v) => set("screenshotMode", v)} />
+        </Field>
+        <Field label="Capture delay" hint="Choose a preset or enter 1–60 seconds.">
+          <ScreenshotDelay value={draft.screenshotDelay} onChange={(v) => set("screenshotDelay", v)} />
+        </Field>
+        {draft.screenshotDelay > 0 && (
+          <>
+            <Field label="Apply delay to">
+              <Seg value={draft.screenshotDelayScope} options={[{ v: "both", label: "Both" }, ...modes]} onChange={(v) => set("screenshotDelayScope", v)} />
+            </Field>
+            <Field label="Show countdown">
+              <Toggle value={draft.screenshotCountdown} onChange={(v) => set("screenshotCountdown", v)} />
+            </Field>
+          </>
+        )}
+        <Field label="Remember selected area">
+          <Toggle value={draft.rememberArea} onChange={(v) => set("rememberArea", v)} />
+        </Field>
+        <Field label="Show mouse cursor">
+          <Toggle value={draft.screenshotCursor} onChange={(v) => set("screenshotCursor", v)} />
+        </Field>
+        <Field label="Shutter sound">
+          <Toggle value={draft.screenshotSound} onChange={(v) => set("screenshotSound", v)} />
+        </Field>
+      </Section>
+      <Section title="Output">
+        <Field label="Image format">
+          <Seg value={draft.screenshotFormat} onChange={(v) => set("screenshotFormat", v)} options={[
+            { v: "png", label: "PNG" }, { v: "jpg", label: "JPEG" }, { v: "webp", label: "WebP" },
+          ]} />
+        </Field>
+        <Field label="Maximum resolution">
+          <Select value={draft.screenshotHeight} onChange={(e) => set("screenshotHeight", +e.target.value)}>
+            {HEIGHTS.map((h) => <option key={h.v} value={h.v}>{t(h.label)}</option>)}
+          </Select>
+        </Field>
+        <Field label="Save screenshots to">
+          <div className="row">
+            <input className="grow" readOnly value={draft.screenshotDir || defaultDir} title={draft.screenshotDir || defaultDir} aria-label={t("Save screenshots to")} />
+            <button className="btn ghost" onClick={browse}><Icon name="folder" /> {t("Browse")}</button>
+            {draft.screenshotDir && <button className="btn ghost small" onClick={() => set("screenshotDir", "")}>{t("Reset to default")}</button>}
+          </div>
+        </Field>
+        <Field label="Automatically copy to clipboard">
+          <Toggle value={draft.screenshotCopy} onChange={(v) => set("screenshotCopy", v)} />
+        </Field>
+        <Field label="After capture">
+          <Seg value={draft.screenshotAfter} onChange={(v) => set("screenshotAfter", v)} options={[
+            { v: "save", label: "Save only" }, { v: "view", label: "View" }, { v: "edit", label: "Edit" },
+          ]} />
         </Field>
       </Section>
     </>

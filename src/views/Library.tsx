@@ -3,7 +3,7 @@ import { api, cachedClipMeta, Clip, ClipMeta, clipTitle, errText, metaCache, met
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
 import Player from "./Player";
-import Screenshots from "./Screenshots";
+import Screenshots, { LibraryTabs } from "./Screenshots";
 import Editor from "./Editor";
 import { useConfirm } from "../components/Confirm";
 import { ImportClips } from "../components/ImportClips";
@@ -16,6 +16,7 @@ interface Props {
   status: Status | null;
   /** Path of a clip to open in the viewer on mount (e.g. coming back from the editor). */
   initialOpen?: string;
+  initialShot?: { path: string; edit: boolean };
   /** Opens the montage studio with these clips. */
   onMontage: (clips: string[]) => void;
   /** Opens the editor with these clips added to the end of the timeline. */
@@ -45,14 +46,23 @@ function loadFilters(): Filters {
   }
 }
 
-export default function Library({ version, status, initialOpen, onMontage, onAddToEdit, toasts }: Props) {
+export default function Library({ version, status, initialOpen, initialShot, onMontage, onAddToEdit, toasts }: Props) {
   const [importing, setImporting] = useState(false);
-  const [showShots, setShowShots] = useState(false);
+  const [showShots, setShowShots] = useState(!!initialShot);
+  const [request, setRequest] = useState(initialShot);
   const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   /** Clip in the quick editor, shown over the library so closing it lands right back here. */
   const [editing, setEditing] = useState<{ clip: Clip; fromViewer: boolean } | null>(null);
   // The viewer closes while editing: it would hold the file open (blocking an overwrite) and keep playing.
   const onEdit = (clip: Clip) => { setEditing({ clip, fromViewer: open !== null }); setOpen(null); };
+  useEffect(() => {
+    if (!initialShot) return;
+    setOpen(null);
+    setEditing(null);
+    setImporting(false);
+    setRequest(initialShot);
+    setShowShots(true);
+  }, [initialShot?.path, initialShot?.edit]);
   const confirm = useConfirm();
   const [clips, setClips] = useState<Clip[] | null>(null);
   const [query, setQuery] = useState("");
@@ -209,7 +219,7 @@ export default function Library({ version, status, initialOpen, onMontage, onAdd
 
   return (
     <>
-    {showShots && <Screenshots onBack={() => setShowShots(false)} toasts={toasts} />}
+    {showShots && <Screenshots initialShot={request} onBack={() => { setRequest(undefined); setShowShots(false); }} onAddToEdit={onAddToEdit} toasts={toasts} />}
     <div className={`library ${selecting ? "selecting" : ""}`} style={showShots ? { display: "none" } : undefined}>
       {importing && <ImportClips onClose={() => setImporting(false)} toasts={toasts} />}
       <div className="lib-head">
@@ -242,14 +252,12 @@ export default function Library({ version, status, initialOpen, onMontage, onAdd
         <button className="btn ghost" onClick={() => setImporting(true)} title={t("Bring in clips from Medal, OBS, NVIDIA or any folder")}>
           <Icon name="download" /> {t("Import")}
         </button>
-        <button className="btn ghost" onClick={() => setShowShots(true)}>
-          <Icon name="camera" /> {t("Screenshots")}
-        </button>
         <button className="btn ghost" onClick={() => api.openClipsFolder()}>
           <Icon name="folder" /> {t("Open folder")}
         </button>
       </div>
 
+      <LibraryTabs shots={false} onSwitch={() => setShowShots(true)} />
       {clips && clips.length > 0 && (
         <div className="filter-bar">
           <Select value={filters.game} onChange={(e) => setFilter("game", e.target.value)} className={filters.game !== "*" ? "active" : ""}>

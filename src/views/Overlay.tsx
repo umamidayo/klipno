@@ -6,7 +6,7 @@ import { applyTheme } from "../lib/theme";
 import { setLanguage, t } from "../lib/i18n";
 
 interface Msg {
-  kind: "recording" | "saved" | "error" | "mic-on" | "mic-off";
+  kind: "recording" | "saved" | "error" | "mic-on" | "mic-off" | "countdown";
   title: string;
   body: string;
   vars: Record<string, string>;
@@ -37,7 +37,7 @@ export default function Overlay() {
   return (
     <div key={msg.n} className={`ov-card ${msg.kind}`}>
       <div className="ov-icon">
-        {msg.kind === "recording" ? <span className="ov-rec" /> : <Icon name={msg.kind === "saved" ? "check" : msg.kind === "mic-on" ? "volume" : msg.kind === "mic-off" ? "mute" : "alert"} size={20} />}
+        {msg.kind === "recording" ? <span className="ov-rec" /> : <Icon name={msg.kind === "countdown" ? "camera" : msg.kind === "saved" ? "check" : msg.kind === "mic-on" ? "volume" : msg.kind === "mic-off" ? "mute" : "alert"} size={20} />}
       </div>
       <div className="ov-text">
         <strong>{t(msg.title, msg.vars)}</strong>

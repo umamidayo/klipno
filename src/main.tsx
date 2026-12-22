@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
 import Overlay from "./views/Overlay";
+import AreaSelector from "./views/AreaSelector";
 import { ConfirmProvider } from "./components/Confirm";
 import { api } from "./lib/api";
 import { applyCachedTheme, applyTheme } from "./lib/theme";
@@ -14,7 +15,9 @@ window.addEventListener("contextmenu", (e) => {
   if (!(e.target as HTMLElement).closest("input")) e.preventDefault();
 });
 
-const isOverlay = getCurrentWindow().label === "overlay";
+const label = getCurrentWindow().label;
+const isOverlay = label === "overlay";
+const isAreaSelector = label.startsWith("area-selector-");
 if (isOverlay) document.documentElement.classList.add("overlay-root");
 applyCachedTheme();
 // Render once the language is loaded so nothing flashes in English.
@@ -27,7 +30,9 @@ api
 function render() {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {isOverlay ? (
+    {isAreaSelector ? (
+      <AreaSelector />
+    ) : isOverlay ? (
       <Overlay />
     ) : (
       <ConfirmProvider>

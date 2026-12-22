@@ -38,6 +38,20 @@ export interface Settings {
   maxClipAgeDays: number;
   hotkey: string;
   screenshotHotkey: string;
+  areaHotkey: string;
+  preferredHotkey: string;
+  screenshotMode: "fullscreen" | "area";
+  screenshotDelay: number;
+  screenshotDelayScope: "both" | "fullscreen" | "area";
+  screenshotCountdown: boolean;
+  rememberArea: boolean;
+  screenshotFormat: "png" | "jpg" | "webp";
+  screenshotHeight: number;
+  screenshotDir: string;
+  screenshotCursor: boolean;
+  screenshotSound: boolean;
+  screenshotCopy: boolean;
+  screenshotAfter: "save" | "view" | "edit";
   showOverlay: boolean;
   bufferLocation: "disk" | "memory";
   separateAudioTracks: boolean;
@@ -196,6 +210,8 @@ export const micParamsOf = (s: Settings): MicParams => ({
 });
 
 export interface Screenshot {
+  game: string;
+  favorite: boolean;
   path: string;
   name: string;
   size: number;
@@ -263,6 +279,11 @@ export const api = {
   /** Same as the hotkey; the result arrives as a clip-saved / clip-error event. */
   saveClip: () => invoke<void>("save_clip"),
   takeScreenshot: () => invoke<void>("take_screenshot"),
+  copyScreenshots: (paths: string[]) => invoke<void>("copy_screenshots", { paths }),
+  deleteScreenshots: (paths: string[]) => invoke<void>("delete_screenshots", { paths }),
+  favoriteScreenshots: (paths: string[], on: boolean) => invoke<void>("favorite_screenshots", { paths, on }),
+  renameScreenshot: (path: string, name: string) => invoke<string>("rename_screenshot", { path, name }),
+  saveScreenshotEdit: (path: string, data: Uint8Array, overwrite: boolean) => invoke<string>("save_screenshot_edit", { path, data: Array.from(data), overwrite }),
   listScreenshots: () => invoke<Screenshot[]>("list_screenshots"),
   openScreenshotsFolder: () => invoke<void>("open_screenshots_folder"),
   previewSound: (sound: ClipSound, path: string, volume: number) => invoke<void>("preview_sound", { sound, path, volume }),

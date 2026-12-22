@@ -1,4 +1,8 @@
-use crate::{clips, ffmpeg, recorder::Source, settings::Settings, winutil, Target};
+use crate::{ffmpeg, recorder::Source, settings::Settings, winutil, Target};
+
+#[path = "screenshot_store.rs"]
+mod store;
+pub use store::{copy_images, save_capture};
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,7 +10,11 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 pub fn directory(settings: &Settings) -> PathBuf {
-    settings.clips_dir.join("Screenshots")
+    if settings.screenshot_dir.as_os_str().is_empty() {
+        settings.clips_dir.join("Screenshots")
+    } else {
+        settings.screenshot_dir.clone()
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -15,31 +23,32 @@ pub struct Screenshot {
     name: String,
     size: u64,
     modified: u64,
+    game: String,
+    favorite: bool,
 }
 
 pub fn list(dir: &Path) -> Result<Vec<Screenshot>> {
+    let _guard = store::lock();
+    store::check_directory(dir)?;
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
+    let metadata = store::read_metadata(dir)?;
     let mut shots = Vec::new();
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-            continue;
-        }
-        let meta = match entry.metadata() {
-            Ok(meta) if meta.is_file() => meta,
-            Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
-        };
+        let Ok(meta) = store::check_image(dir, &path) else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let details = metadata.get(&name).cloned().unwrap_or_default();
         let modified = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         shots.push(Screenshot {
             path,
-            name: entry.file_name().to_string_lossy().into_owned(),
+            name,
+            game: details.game,
+            favorite: details.favorite,
             size: meta.len(),
             modified: modified.as_millis() as u64,
         });
@@ -68,21 +77,18 @@ fn source(settings: &Settings, target: Option<&Target>) -> Result<Source> {
     }
 }
 
-pub fn capture(exe: &Path, settings: &Settings, target: Option<&Target>) -> Result<PathBuf> {
+pub fn capture(exe: &Path, settings: &Settings, target: Option<&Target>) -> Result<Vec<u8>> {
     let selected = source(settings, target)?;
-    let graph = format!("{},hwdownload,format=bgra,format=rgb24[v]", selected.capture_graph(settings));
-    let dir = directory(settings);
-    fs::create_dir_all(&dir)?;
-    let stamp = chrono::Local::now().format("Screenshot %Y-%m-%d %H-%M-%S%.3f").to_string();
-    let path = clips::unique_path(&dir, &stamp, "png");
+    let mut capture_settings = settings.clone();
+    capture_settings.capture_cursor = settings.screenshot_cursor;
+    let graph = format!("{},hwdownload,format=bgra,format=rgb24[v]", selected.capture_graph(&capture_settings));
     let mut cmd = ffmpeg::command(exe);
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-init_hw_device", "d3d11va=d3d"])
         .args(["-filter_hw_device", "d3d", "-filter_complex", &graph, "-map", "[v]"]);
     let png = encode(cmd)?;
     // Reject monitor captures if focus changed while FFmpeg was starting.
     source(settings, target)?;
-    save_png(&path, &png)?;
-    Ok(path)
+    Ok(png)
 }
 
 fn encode(mut cmd: std::process::Command) -> Result<Vec<u8>> {
@@ -114,6 +120,50 @@ fn encode(mut cmd: std::process::Command) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+async fn run<T: Send + 'static>(
+    app: tauri::AppHandle,
+    operation: impl FnOnce(&Path) -> Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let settings = crate::state(&app).settings.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = directory(&settings);
+        let _guard = store::lock();
+        store::check_directory(&dir)?;
+        operation(&dir)
+    }).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn copy_screenshots(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
+    run(app, move |dir| {
+        store::validate(dir, &paths)?;
+        copy_images(&paths)
+    }).await
+}
+
+#[tauri::command]
+pub async fn delete_screenshots(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
+    run(app, move |dir| store::delete(dir, &paths)).await
+}
+
+#[tauri::command]
+pub async fn favorite_screenshots(app: tauri::AppHandle, paths: Vec<PathBuf>, on: bool) -> Result<(), String> {
+    run(app, move |dir| store::favorite(dir, &paths, on)).await
+}
+
+#[tauri::command]
+pub async fn rename_screenshot(app: tauri::AppHandle, path: PathBuf, name: String) -> Result<PathBuf, String> {
+    run(app, move |dir| store::rename(dir, &path, &name)).await
+}
+
+#[tauri::command]
+pub async fn save_screenshot_edit(
+    app: tauri::AppHandle, path: PathBuf, data: Vec<u8>, overwrite: bool,
+) -> Result<PathBuf, String> {
+    run(app, move |dir| store::edit(dir, &path, &data, overwrite)).await
+}
+
+#[cfg(test)]
 fn save_png(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut file = fs::File::create_new(path)?;
@@ -128,6 +178,88 @@ fn save_png(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(width, height)
+            .write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn crops_before_scaling_and_encodes_selected_format() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.screenshot_dir = root.path().join("shots");
+        let png = sample_png(16, 12);
+        for (ext, format, limit, expected) in [
+            ("png", image::ImageFormat::Png, 0, (8, 4)),
+            ("jpg", image::ImageFormat::Jpeg, 2, (4, 2)),
+            ("webp", image::ImageFormat::WebP, 20, (8, 4)),
+        ] {
+            settings.screenshot_format = ext.into();
+            settings.screenshot_height = limit;
+            let path = save_capture(&settings, None, &png, Some([8, 8, 8, 4])).unwrap();
+            assert_eq!(path.parent(), Some(settings.screenshot_dir.as_path()));
+            assert_eq!(path.extension().unwrap(), ext);
+            assert_eq!(image::guess_format(&fs::read(&path).unwrap()).unwrap(), format);
+            assert_eq!(image::image_dimensions(path).unwrap(), expected);
+        }
+        for area in [[0, 0, 0, 1], [0, 0, 1, 0], [9, 8, 8, 4], [0, u32::MAX, 1, 2]] {
+            assert!(save_capture(&settings, None, &png, Some(area)).is_err());
+        }
+        assert_eq!(list(&settings.screenshot_dir).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn edits_and_renames_preserve_metadata_and_protect_existing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let mut settings = Settings::default();
+        settings.screenshot_dir = dir.to_owned();
+        settings.screenshot_format = "jpg".into();
+        settings.screenshot_height = 0;
+        let path = save_capture(&settings, None, &sample_png(8, 6), None).unwrap();
+        store::favorite(dir, std::slice::from_ref(&path), true).unwrap();
+        let path = store::rename(dir, &path, "Frame").unwrap();
+        let original = fs::read(&path).unwrap();
+        let data = sample_png(4, 3);
+        let first = store::edit(dir, &path, &data, false).unwrap();
+        let second = store::edit(dir, &path, &data, false).unwrap();
+        assert_ne!(first, second);
+        assert!(store::rename(dir, &first, "Frame").is_err());
+        assert!(store::edit(dir, &path, b"invalid", true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(store::edit(dir, &path, &data, true).unwrap(), path);
+        let shots = list(dir).unwrap();
+        assert_eq!(shots.len(), 3);
+        for shot in shots {
+            assert!(shot.favorite);
+            assert_eq!(shot.game, "Desktop");
+            assert_eq!(image::image_dimensions(&shot.path).unwrap(), (4, 3));
+            assert_eq!(image::guess_format(&fs::read(shot.path).unwrap()).unwrap(), image::ImageFormat::Jpeg);
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_names_paths_and_hard_links() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("shots");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("frame.png");
+        fs::write(&path, sample_png(2, 2)).unwrap();
+        for name in ["", "..", "../escape", "a\\b", "file:stream", "NUL", "COM1", "bad."] {
+            assert!(store::rename(&dir, &path, name).is_err());
+        }
+        let other = dir.join("other.txt");
+        fs::write(&other, b"text").unwrap();
+        assert!(store::check_image(&dir, &other).is_err());
+        assert!(store::check_image(&dir, &dir.join("../shots/frame.png")).is_err());
+        assert!(store::check_image(root.path(), &path).is_err());
+        fs::hard_link(&path, dir.join("alias.png")).unwrap();
+        assert!(store::check_image(&dir, &path).is_err());
+        assert!(list(&dir).unwrap().is_empty());
+    }
 
     #[test]
     fn lists_only_screenshot_files() {
